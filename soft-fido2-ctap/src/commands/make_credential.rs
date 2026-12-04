@@ -460,7 +460,6 @@ fn validate_and_choose_algorithm<C: AuthenticatorCallbacks, K: CredentialKeyProv
         {
             chosen_alg = Some(param.alg);
         }
-
     }
 
     chosen_alg.ok_or(StatusCode::UnsupportedAlgorithm)
