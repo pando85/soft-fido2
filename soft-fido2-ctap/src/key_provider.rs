@@ -180,7 +180,8 @@ pub struct GeneratedCredentialKey {
     /// The opaque credential key
     pub key: CredentialKey,
 
-    /// COSE-encoded public key bytes
+    /// Raw public key bytes in the algorithm-specific provider format.
+    /// Use the shared COSE encoder to obtain the wire representation.
     pub cose_public_key: Vec<u8>,
 }
 
@@ -258,7 +259,7 @@ impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
     }
 
     fn supports_algorithm(&self, algorithm: i32) -> bool {
-        matches!(algorithm, -7 | -8 | -19)
+        crate::algorithms::software_supports_algorithm(algorithm)
     }
 
     fn generate(
@@ -297,6 +298,13 @@ impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
     ) -> core::result::Result<Vec<u8>, CredentialKeyError> {
         if !key.provider.is_software() {
             return Err(CredentialKeyError::UnsupportedProvider);
+        }
+
+        if !self.supports_algorithm(algorithm) {
+            return Err(CredentialKeyError::UnsupportedAlgorithm);
+        }
+        if key.format_version != 1 {
+            return Err(CredentialKeyError::UnsupportedFormatVersion);
         }
 
         let key_bytes = key.material.as_slice();
@@ -389,6 +397,21 @@ mod tests {
         );
         let result = provider.sign(&key, -7, b"test");
         assert_eq!(result, Err(CredentialKeyError::UnsupportedProvider));
+    }
+
+    #[test]
+    fn test_software_sign_rejects_unsupported_algorithm_and_version() {
+        let provider = SoftwareCredentialKeyProvider;
+        let mut key = provider.generate(-7).unwrap().key;
+        assert_eq!(
+            provider.sign(&key, -49, b"test"),
+            Err(CredentialKeyError::UnsupportedAlgorithm)
+        );
+        key.format_version = 2;
+        assert_eq!(
+            provider.sign(&key, -7, b"test"),
+            Err(CredentialKeyError::UnsupportedFormatVersion)
+        );
     }
 
     #[test]
