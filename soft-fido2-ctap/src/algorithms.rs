@@ -11,6 +11,10 @@ use crate::{
 pub const ES256: i32 = -7;
 pub const EDDSA: i32 = -8;
 pub const ED25519: i32 = -19;
+/// RFC 9964 ML-DSA-44 identifier (encoding only until provider support lands).
+pub const ML_DSA_44: i32 = -48;
+/// RFC 9964 ML-DSA-65 identifier (encoding only until provider support lands).
+pub const ML_DSA_65: i32 = -49;
 
 /// Whether a COSE identifier has a built-in software implementation.
 pub fn software_supports_algorithm(algorithm: i32) -> bool {
@@ -53,6 +57,18 @@ pub fn encode_cose_public_key(public_key: &[u8], algorithm: i32) -> Result<Vec<u
                 .insert_bytes(-3, &public_key[33..65])?
                 .build()
         }
+        ML_DSA_44 | ML_DSA_65 => {
+            let expected = if algorithm == ML_DSA_44 { 1312 } else { 1952 };
+            if public_key.len() != expected {
+                return Err(StatusCode::InvalidParameter);
+            }
+            // RFC 9964 AKP: kty=7, alg, pub=-1; never include private material.
+            MapBuilder::new()
+                .insert(1, 7)?
+                .insert(3, algorithm)?
+                .insert_bytes(-1, public_key)?
+                .build()
+        }
         _ => Err(StatusCode::UnsupportedAlgorithm),
     }
 }
@@ -70,11 +86,31 @@ mod tests {
     }
 
     #[test]
+    fn ml_dsa_cose_encoding_and_lengths() {
+        for (algorithm, size) in [(ML_DSA_44, 1312usize), (ML_DSA_65, 1952)] {
+            let key = alloc::vec![0u8; size];
+            let encoded = encode_cose_public_key(&key, algorithm).unwrap();
+            let alg_byte = if algorithm == ML_DSA_44 { 0x2f } else { 0x30 };
+            let [hi, lo] = (size as u16).to_be_bytes();
+            assert_eq!(
+                &encoded[..10],
+                &[0xa3, 0x01, 0x07, 0x03, 0x38, alg_byte, 0x20, 0x59, hi, lo]
+            );
+            assert_eq!(&encoded[10..], key.as_slice());
+            assert_eq!(
+                encode_cose_public_key(&key[..size - 1], algorithm),
+                Err(StatusCode::InvalidParameter)
+            );
+            assert!(!software_supports_algorithm(algorithm));
+        }
+    }
+
+    #[test]
     fn unknown_algorithm_is_not_encoded_as_ec2() {
         let mut point = [0u8; 65];
         point[0] = 4;
         assert_eq!(
-            encode_cose_public_key(&point, -49),
+            encode_cose_public_key(&point, -50),
             Err(StatusCode::UnsupportedAlgorithm)
         );
     }

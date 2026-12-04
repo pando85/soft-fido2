@@ -17,6 +17,8 @@ pub mod ecdh;
 pub mod ecdsa;
 pub mod eddsa;
 pub mod error;
+#[cfg(feature = "experimental-ml-dsa")]
+pub mod ml_dsa;
 pub mod pin_protocol;
 
 // Re-export commonly used types

@@ -12,6 +12,7 @@ readme.workspace = true
 [features]
 default = ["std"]
 std = []
+experimental-ml-dsa = ["dep:ml-dsa"]
 
 [dependencies]
 # Cryptography
@@ -26,6 +27,8 @@ subtle.workspace = true
 zeroize.workspace = true
 thiserror.workspace = true
 ed25519-dalek = { version = "3.0", features = ["zeroize"] }
+
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"], optional = true }
 
 [dev-dependencies]
 hex.workspace = true
