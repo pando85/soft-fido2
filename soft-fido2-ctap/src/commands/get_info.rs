@@ -188,6 +188,7 @@ pub fn handle<C: AuthenticatorCallbacks, K: crate::key_provider::CredentialKeyPr
     let algorithms: Vec<AlgEntry> = config
         .algorithms
         .iter()
+        .filter(|&&alg| auth.key_provider().supports_algorithm(alg))
         .map(|&alg| AlgEntry {
             alg,
             r#type: "public-key".to_string(),
@@ -345,6 +346,15 @@ mod tests {
         let response = handle(&auth).unwrap();
         let parser = MapParser::from_bytes(&response).unwrap();
         assert!(parser.contains_key(keys::ALGORITHMS));
+    }
+
+    #[test]
+    fn unsupported_provider_algorithm_is_not_advertised() {
+        let config = AuthenticatorConfig::new().with_algorithms(vec![-49]);
+        let auth = Authenticator::new(config, MockCallbacks);
+        let response = handle(&auth).unwrap();
+        let parser = MapParser::from_bytes(&response).unwrap();
+        assert!(!parser.contains_key(keys::ALGORITHMS));
     }
 
     #[test]
