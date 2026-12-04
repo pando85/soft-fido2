@@ -210,7 +210,7 @@ mod tests {
     fn test_verify_invalid_signature() {
         let (_, public_key) = generate_keypair();
         let message = b"Hello, FIDO2!";
-        let bad_signature = vec![0u8; 64];
+        let bad_signature = alloc::vec![0u8; 64];
 
         // Should fail with invalid signature
         assert!(verify(&public_key, message, &bad_signature).is_err());
