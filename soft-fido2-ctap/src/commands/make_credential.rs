@@ -455,14 +455,7 @@ fn validate_and_choose_algorithm<C: AuthenticatorCallbacks, K: CredentialKeyProv
         }
 
         if chosen_alg.is_none()
-            && auth.config().algorithms.contains(&param.alg)
-            && auth.key_provider().supports_algorithm(param.alg)
-        {
-            chosen_alg = Some(param.alg);
-        }
-
-        if chosen_alg.is_none()
-            && matches!(param.alg, -8 | -19)
+            && crate::algorithms::algorithm_enabled(&auth.config().algorithms, param.alg)
             && auth.key_provider().supports_algorithm(param.alg)
         {
             chosen_alg = Some(param.alg);
@@ -980,49 +973,8 @@ fn build_authenticator_data(
     Ok(auth_data)
 }
 
-/// Build COSE public key
-///
-/// For ES256 (P-256):
-/// { 1: 2, 3: -7, -1: 1, -2: x, -3: y }
-///
-/// For Ed25519 (-19):
-/// { 1: 1, 3: -19, -1: 6, -2: x }
-fn build_cose_public_key(public_key: &[u8], algorithm: i32) -> Result<Vec<u8>> {
-    match algorithm {
-        -8 | -19 => {
-            // EdDSA (-8) / Ed25519 (-19) - OKP format
-            // Public key is 32 bytes
-            if public_key.len() != 32 {
-                return Err(StatusCode::InvalidParameter);
-            }
-
-            MapBuilder::new()
-                .insert(1, 1)? // kty: OKP (Octet Key Pair)
-                .insert(3, algorithm)? // alg: EdDSA (-8) or Ed25519 (-19)
-                .insert(-1, 6)? // crv: Ed25519
-                .insert_bytes(-2, public_key)? // x: public key
-                .build()
-        }
-        _ => {
-            // ES256 (P-256) - EC2 format
-            // Public key is in uncompressed SEC1 format: 0x04 || x || y
-            if public_key.len() != 65 || public_key[0] != 0x04 {
-                return Err(StatusCode::InvalidParameter);
-            }
-
-            let x = &public_key[1..33];
-            let y = &public_key[33..65];
-
-            MapBuilder::new()
-                .insert(1, 2)? // kty: EC2
-                .insert(3, algorithm)? // alg
-                .insert(-1, 1)? // crv: P-256
-                .insert_bytes(-2, x)? // x coordinate
-                .insert_bytes(-3, y)? // y coordinate
-                .build()
-        }
-    }
-}
+// Keep the internal name used by the existing CTAP tests.
+use crate::algorithms::encode_cose_public_key as build_cose_public_key;
 
 /// Build attestation statement
 fn build_attestation_statement(signature: &[u8], alg: i32) -> Result<crate::cbor::Value> {

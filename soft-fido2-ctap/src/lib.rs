@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+pub mod algorithms;
 pub mod authenticator;
 #[cfg(feature = "transport")]
 pub mod bridge;

@@ -49,6 +49,17 @@ jobs:
         with:
           args: --no-default-features --lib -- --deny warnings
 
+  experimental-ml-dsa:
+    name: Experimental ML-DSA primitives
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p soft-fido2-crypto --features experimental-ml-dsa
+      - run: cargo test -p soft-fido2-crypto --no-default-features --features experimental-ml-dsa
+      - run: cargo clippy -p soft-fido2-crypto --no-default-features --features experimental-ml-dsa -- --deny warnings
+      - run: cargo test -p soft-fido2-ctap
+
   build:
     strategy:
       fail-fast: false
