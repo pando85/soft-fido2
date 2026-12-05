@@ -1061,6 +1061,38 @@ mod tests {
     }
 
     #[test]
+    fn p384_selection_and_wrapped_credential() {
+        use crate::authenticator::{Authenticator, AuthenticatorConfig};
+        use crate::test_utils::MockCallbacks;
+
+        let config = AuthenticatorConfig::new().with_algorithms(vec![-35, -51, -7]);
+        let auth = Authenticator::new(config, MockCallbacks);
+        let params = vec![
+            PublicKeyCredentialParameters {
+                cred_type: "public-key".to_string(),
+                alg: -51,
+            },
+            PublicKeyCredentialParameters {
+                cred_type: "public-key".to_string(),
+                alg: -35,
+            },
+        ];
+        assert_eq!(validate_and_choose_algorithm(&auth, &params).unwrap(), -51);
+        let generated = auth.key_provider().generate(-51).unwrap();
+        let id = auth.wrap_credential(&generated.key, "example.com", -51).unwrap();
+        assert!(id.len() <= 128);
+        let (key, alg) = auth.unwrap_credential_for_rp(&id, "example.com").unwrap();
+        assert_eq!(alg, -51);
+        assert_eq!(key, generated.key);
+        assert!(auth.unwrap_credential_for_rp(&id, "other.example").is_err());
+        let default = Authenticator::new(AuthenticatorConfig::new(), MockCallbacks);
+        assert_eq!(
+            validate_and_choose_algorithm(&default, &params),
+            Err(StatusCode::UnsupportedAlgorithm)
+        );
+    }
+
+    #[test]
     fn test_validate_algorithm_none_supported() {
         use crate::authenticator::{Authenticator, AuthenticatorConfig, AuthenticatorOptions};
         use crate::test_utils::MockCallbacks;

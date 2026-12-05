@@ -249,8 +249,8 @@ pub trait CredentialKeyProvider {
 
 /// Default software credential key provider
 ///
-/// Uses the built-in ES256 (P-256) and EdDSA (Ed25519) implementations.
-/// Opaque material is the raw 32-byte private key.
+/// Supports legacy ES256/Ed25519 and explicitly configured P-384 signatures.
+/// Legacy keys use format v1; P-384 uses format v2 with a 48-byte scalar.
 pub struct SoftwareCredentialKeyProvider;
 
 impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
@@ -271,6 +271,19 @@ impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
         }
 
         match algorithm {
+            crate::algorithms::ES384 | crate::algorithms::ESP384 => {
+                let (sk, pk) = soft_fido2_crypto::ecdsa_p384::generate_keypair()
+                    .map_err(|e| CredentialKeyError::TransientFailure(alloc::format!("{:?}", e)))?;
+                let key = CredentialKey::new(
+                    CredentialKeyProviderId::software(),
+                    2,
+                    SecBytes::from_slice(&sk[..]),
+                );
+                Ok(GeneratedCredentialKey {
+                    key,
+                    cose_public_key: pk,
+                })
+            }
             -8 | -19 => {
                 let (sk, pk) = soft_fido2_crypto::eddsa::generate_keypair();
                 let key = CredentialKey::software(SecBytes::from_slice(&sk[..]));
@@ -303,11 +316,23 @@ impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
         if !self.supports_algorithm(algorithm) {
             return Err(CredentialKeyError::UnsupportedAlgorithm);
         }
+        let key_bytes = key.material.as_slice();
+        if matches!(algorithm, crate::algorithms::ES384 | crate::algorithms::ESP384) {
+            if key.format_version != 2 {
+                return Err(CredentialKeyError::UnsupportedFormatVersion);
+            }
+            if key_bytes.len() != 48 {
+                return Err(CredentialKeyError::InvalidKeyMaterial);
+            }
+            let mut scalar = zeroize::Zeroizing::new([0u8; 48]);
+            scalar.copy_from_slice(key_bytes);
+            return soft_fido2_crypto::ecdsa_p384::sign(&scalar, message)
+                .map_err(|_| CredentialKeyError::InvalidKeyMaterial);
+        }
         if key.format_version != 1 {
             return Err(CredentialKeyError::UnsupportedFormatVersion);
         }
 
-        let key_bytes = key.material.as_slice();
         if key_bytes.len() != 32 {
             return Err(CredentialKeyError::InvalidKeyMaterial);
         }
@@ -385,6 +410,32 @@ mod tests {
             soft_fido2_crypto::eddsa::verify(&generated.cose_public_key, message, &signature)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn p384_provider_versions_and_signatures() {
+        let provider = SoftwareCredentialKeyProvider;
+        for algorithm in [crate::algorithms::ES384, crate::algorithms::ESP384] {
+            let mut generated = provider.generate(algorithm).unwrap();
+            assert_eq!(generated.key.format_version, 2);
+            assert_eq!(generated.key.material.as_slice().len(), 48);
+            let signature = provider.sign(&generated.key, algorithm, b"message").unwrap();
+            soft_fido2_crypto::ecdsa_p384::verify(
+                &generated.cose_public_key,
+                b"message",
+                &signature,
+            )
+            .unwrap();
+            assert_eq!(
+                provider.sign(&generated.key, -7, b"message"),
+                Err(CredentialKeyError::UnsupportedFormatVersion)
+            );
+            generated.key.format_version = 1;
+            assert_eq!(
+                provider.sign(&generated.key, algorithm, b"message"),
+                Err(CredentialKeyError::UnsupportedFormatVersion)
+            );
+        }
     }
 
     #[test]

@@ -178,6 +178,8 @@ pub enum CoseAlgorithm {
     EdDSA = -8,
     /// ES384 (ECDSA with P-384 and SHA-384)
     ES384 = -35,
+    /// Fully specified ECDSA P-384 with SHA-384 (RFC 9864)
+    ESP384 = -51,
     /// ES512 (ECDSA with P-521 and SHA-512)
     ES512 = -36,
     /// RS256 (RSASSA-PKCS1-v1_5 with SHA-256)
@@ -196,6 +198,7 @@ impl CoseAlgorithm {
             -7 => Some(Self::ES256),
             -8 => Some(Self::EdDSA),
             -35 => Some(Self::ES384),
+            -51 => Some(Self::ESP384),
             -36 => Some(Self::ES512),
             -257 => Some(Self::RS256),
             _ => None,

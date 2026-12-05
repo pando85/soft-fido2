@@ -19,6 +19,7 @@ soft-fido2-transport = { path = "soft-fido2-transport", version = "0.20.0" }
 
 # Cryptography (well-audited crates)
 p256 = { version = "0.14", features = ["ecdsa", "ecdh", "getrandom"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "getrandom"] }
 sha2 = "0.11"
 hmac = "0.13"
 hkdf = "0.13"
