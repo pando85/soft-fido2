@@ -46,6 +46,7 @@ fn p384_resident_and_nonresident_ctap_ceremonies() {
             let callbacks = TestCallbacks::new();
             let config = AuthenticatorConfig::builder()
                 .algorithms(vec![-7, -35, -51])
+                .force_resident_keys(false)
                 .options(
                     AuthenticatorOptions::new()
                         .with_resident_keys(true)
@@ -122,9 +123,11 @@ fn p384_resident_and_nonresident_ctap_ceremonies() {
                     _ => None,
                 })
                 .unwrap();
-            assert!(statement.iter().any(|(k, v)| {
-                *k == text("alg") && *v == int(algorithm)
-            }));
+            assert!(
+                statement
+                    .iter()
+                    .any(|(k, v)| { *k == text("alg") && *v == int(algorithm) })
+            );
             verify(&key, &auth_data, &registration_hash, signature);
             assert_eq!(callbacks.credential_count(), usize::from(resident));
 
