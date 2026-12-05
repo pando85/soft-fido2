@@ -31,6 +31,14 @@ pub fn valid_public_key(public: &[u8]) -> bool {
     public.len() == 97 && public[0] == 4 && VerifyingKey::from_sec1_bytes(public).is_ok()
 }
 
+/// Validate a serialized 48-byte nonzero scalar before importing a credential.
+pub fn valid_private_key(private: &[u8]) -> bool {
+    let Ok(bytes) = <&[u8; 48]>::try_from(private) else {
+        return false;
+    };
+    SigningKey::from_bytes(bytes.into()).is_ok()
+}
+
 /// Sign the exact WebAuthn message using ECDSA with SHA-384.
 pub fn sign(private: &[u8; 48], message: &[u8]) -> Result<Vec<u8>> {
     let key = SigningKey::from_bytes(private.into()).map_err(|_| CryptoError::InvalidPrivateKey)?;
@@ -57,6 +65,10 @@ mod tests {
     fn p384_roundtrip_and_negative_cases() {
         let (private, public) = generate_keypair().unwrap();
         assert!(valid_public_key(&public));
+        assert!(valid_private_key(&private[..]));
+        assert!(!valid_private_key(&[0; 48]));
+        assert!(!valid_private_key(&[255; 48]));
+        assert!(!valid_private_key(&[1; 32]));
         let signature = sign(&private, b"message").unwrap();
         verify(&public, b"message", &signature).unwrap();
         assert!(verify(&public, b"wrong", &signature).is_err());
