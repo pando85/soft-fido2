@@ -1079,7 +1079,9 @@ mod tests {
         ];
         assert_eq!(validate_and_choose_algorithm(&auth, &params).unwrap(), -51);
         let generated = auth.key_provider().generate(-51).unwrap();
-        let id = auth.wrap_credential(&generated.key, "example.com", -51).unwrap();
+        let id = auth
+            .wrap_credential(&generated.key, "example.com", -51)
+            .unwrap();
         assert!(id.len() <= 128);
         let (key, alg) = auth.unwrap_credential_for_rp(&id, "example.com").unwrap();
         assert_eq!(alg, -51);

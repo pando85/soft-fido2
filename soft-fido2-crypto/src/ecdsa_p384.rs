@@ -28,9 +28,7 @@ pub fn generate_keypair() -> Result<(Zeroizing<[u8; 48]>, Vec<u8>)> {
 
 /// Validate the uncompressed SEC1 P-384 point.
 pub fn valid_public_key(public: &[u8]) -> bool {
-    public.len() == 97
-        && public[0] == 4
-        && VerifyingKey::from_sec1_bytes(public).is_ok()
+    public.len() == 97 && public[0] == 4 && VerifyingKey::from_sec1_bytes(public).is_ok()
 }
 
 /// Sign the exact WebAuthn message using ECDSA with SHA-384.

@@ -317,7 +317,10 @@ impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
             return Err(CredentialKeyError::UnsupportedAlgorithm);
         }
         let key_bytes = key.material.as_slice();
-        if matches!(algorithm, crate::algorithms::ES384 | crate::algorithms::ESP384) {
+        if matches!(
+            algorithm,
+            crate::algorithms::ES384 | crate::algorithms::ESP384
+        ) {
             if key.format_version != 2 {
                 return Err(CredentialKeyError::UnsupportedFormatVersion);
             }
@@ -419,7 +422,9 @@ mod tests {
             let mut generated = provider.generate(algorithm).unwrap();
             assert_eq!(generated.key.format_version, 2);
             assert_eq!(generated.key.material.as_slice().len(), 48);
-            let signature = provider.sign(&generated.key, algorithm, b"message").unwrap();
+            let signature = provider
+                .sign(&generated.key, algorithm, b"message")
+                .unwrap();
             soft_fido2_crypto::ecdsa_p384::verify(
                 &generated.cose_public_key,
                 b"message",
