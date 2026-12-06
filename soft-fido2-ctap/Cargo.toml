@@ -40,5 +40,6 @@ soft-fido2-transport = { path = "../soft-fido2-transport" }
 
 [features]
 default = ["std"]
+experimental-ml-dsa = ["soft-fido2-crypto/experimental-ml-dsa"]
 std = ["soft-fido2-crypto/std", "dep:thiserror", "cbor4ii/use_std", "dep:secstr"]
 transport = ["dep:soft-fido2-transport", "std"]

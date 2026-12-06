@@ -180,7 +180,8 @@ pub struct GeneratedCredentialKey {
     /// The opaque credential key
     pub key: CredentialKey,
 
-    /// COSE-encoded public key bytes
+    /// Raw public key bytes in the algorithm-specific provider format.
+    /// Use the shared COSE encoder to obtain the wire representation.
     pub cose_public_key: Vec<u8>,
 }
 
@@ -248,9 +249,19 @@ pub trait CredentialKeyProvider {
 
 /// Default software credential key provider
 ///
-/// Uses the built-in ES256 (P-256) and EdDSA (Ed25519) implementations.
-/// Opaque material is the raw 32-byte private key.
+/// Legacy software keys use format v1. Experimental ML-DSA-44 and ML-DSA-65
+/// use distinct formats v3 and v4 with 32-byte seeds; P-384 uses format v2.
 pub struct SoftwareCredentialKeyProvider;
+
+#[cfg(feature = "experimental-ml-dsa")]
+fn ml_dsa_parameters(algorithm: i32) -> Option<(soft_fido2_crypto::ml_dsa::ParameterSet, u16)> {
+    use soft_fido2_crypto::ml_dsa::ParameterSet;
+    match algorithm {
+        crate::algorithms::ML_DSA_44 => Some((ParameterSet::MlDsa44, 3)),
+        crate::algorithms::ML_DSA_65 => Some((ParameterSet::MlDsa65, 4)),
+        _ => None,
+    }
+}
 
 impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
     fn provider_id(&self) -> CredentialKeyProviderId {
@@ -258,7 +269,7 @@ impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
     }
 
     fn supports_algorithm(&self, algorithm: i32) -> bool {
-        matches!(algorithm, -7 | -8 | -19)
+        crate::algorithms::software_supports_algorithm(algorithm)
     }
 
     fn generate(
@@ -269,7 +280,34 @@ impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
             return Err(CredentialKeyError::UnsupportedAlgorithm);
         }
 
+        #[cfg(feature = "experimental-ml-dsa")]
+        if let Some((params, version)) = ml_dsa_parameters(algorithm) {
+            let (seed, public) = soft_fido2_crypto::ml_dsa::generate_keypair(params)
+                .map_err(|e| CredentialKeyError::TransientFailure(alloc::format!("{:?}", e)))?;
+            return Ok(GeneratedCredentialKey {
+                key: CredentialKey::new(
+                    CredentialKeyProviderId::software(),
+                    version,
+                    SecBytes::from_slice(&seed[..]),
+                ),
+                cose_public_key: public,
+            });
+        }
+
         match algorithm {
+            crate::algorithms::ES384 | crate::algorithms::ESP384 => {
+                let (sk, pk) = soft_fido2_crypto::ecdsa_p384::generate_keypair()
+                    .map_err(|e| CredentialKeyError::TransientFailure(alloc::format!("{:?}", e)))?;
+                let key = CredentialKey::new(
+                    CredentialKeyProviderId::software(),
+                    2,
+                    SecBytes::from_slice(&sk[..]),
+                );
+                Ok(GeneratedCredentialKey {
+                    key,
+                    cose_public_key: pk,
+                })
+            }
             -8 | -19 => {
                 let (sk, pk) = soft_fido2_crypto::eddsa::generate_keypair();
                 let key = CredentialKey::software(SecBytes::from_slice(&sk[..]));
@@ -299,7 +337,42 @@ impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
             return Err(CredentialKeyError::UnsupportedProvider);
         }
 
+        if !self.supports_algorithm(algorithm) {
+            return Err(CredentialKeyError::UnsupportedAlgorithm);
+        }
+        #[cfg(feature = "experimental-ml-dsa")]
+        if let Some((params, version)) = ml_dsa_parameters(algorithm) {
+            if key.format_version != version {
+                return Err(CredentialKeyError::UnsupportedFormatVersion);
+            }
+            if key.material.as_slice().len() != 32 {
+                return Err(CredentialKeyError::InvalidKeyMaterial);
+            }
+            let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+            seed.copy_from_slice(key.material.as_slice());
+            return soft_fido2_crypto::ml_dsa::sign(params, &seed, message)
+                .map_err(|e| CredentialKeyError::TransientFailure(alloc::format!("{:?}", e)));
+        }
         let key_bytes = key.material.as_slice();
+        if matches!(
+            algorithm,
+            crate::algorithms::ES384 | crate::algorithms::ESP384
+        ) {
+            if key.format_version != 2 {
+                return Err(CredentialKeyError::UnsupportedFormatVersion);
+            }
+            if key_bytes.len() != 48 {
+                return Err(CredentialKeyError::InvalidKeyMaterial);
+            }
+            let mut scalar = zeroize::Zeroizing::new([0u8; 48]);
+            scalar.copy_from_slice(key_bytes);
+            return soft_fido2_crypto::ecdsa_p384::sign(&scalar, message)
+                .map_err(|_| CredentialKeyError::InvalidKeyMaterial);
+        }
+        if key.format_version != 1 {
+            return Err(CredentialKeyError::UnsupportedFormatVersion);
+        }
+
         if key_bytes.len() != 32 {
             return Err(CredentialKeyError::InvalidKeyMaterial);
         }
@@ -380,6 +453,34 @@ mod tests {
     }
 
     #[test]
+    fn p384_provider_versions_and_signatures() {
+        let provider = SoftwareCredentialKeyProvider;
+        for algorithm in [crate::algorithms::ES384, crate::algorithms::ESP384] {
+            let mut generated = provider.generate(algorithm).unwrap();
+            assert_eq!(generated.key.format_version, 2);
+            assert_eq!(generated.key.material.as_slice().len(), 48);
+            let signature = provider
+                .sign(&generated.key, algorithm, b"message")
+                .unwrap();
+            soft_fido2_crypto::ecdsa_p384::verify(
+                &generated.cose_public_key,
+                b"message",
+                &signature,
+            )
+            .unwrap();
+            assert_eq!(
+                provider.sign(&generated.key, -7, b"message"),
+                Err(CredentialKeyError::UnsupportedFormatVersion)
+            );
+            generated.key.format_version = 1;
+            assert_eq!(
+                provider.sign(&generated.key, algorithm, b"message"),
+                Err(CredentialKeyError::UnsupportedFormatVersion)
+            );
+        }
+    }
+
+    #[test]
     fn test_software_sign_rejects_non_software_key() {
         let provider = SoftwareCredentialKeyProvider;
         let key = CredentialKey::new(
@@ -392,11 +493,67 @@ mod tests {
     }
 
     #[test]
+    fn test_software_sign_rejects_unsupported_algorithm_and_version() {
+        let provider = SoftwareCredentialKeyProvider;
+        let mut key = provider.generate(-7).unwrap().key;
+        assert_eq!(
+            provider.sign(&key, -50, b"test"),
+            Err(CredentialKeyError::UnsupportedAlgorithm)
+        );
+        key.format_version = 2;
+        assert_eq!(
+            provider.sign(&key, -7, b"test"),
+            Err(CredentialKeyError::UnsupportedFormatVersion)
+        );
+    }
+
+    #[test]
     fn test_software_sign_rejects_wrong_length() {
         let provider = SoftwareCredentialKeyProvider;
         let key = CredentialKey::software(SecBytes::new(vec![0u8; 16]));
         let result = provider.sign(&key, -7, b"test");
         assert_eq!(result, Err(CredentialKeyError::InvalidKeyMaterial));
+    }
+
+    #[cfg(feature = "experimental-ml-dsa")]
+    #[test]
+    fn ml_dsa_provider_binds_seed_format_to_algorithm() {
+        let provider = SoftwareCredentialKeyProvider;
+        for (algorithm, other) in [(-48, -49), (-49, -48)] {
+            let (params, version) = ml_dsa_parameters(algorithm).unwrap();
+            let generated = provider.generate(algorithm).unwrap();
+            assert_eq!(generated.key.format_version, version);
+            assert_eq!(generated.key.material.as_slice().len(), 32);
+            assert_eq!(generated.cose_public_key.len(), params.public_key_len());
+            let signature = provider
+                .sign(&generated.key, algorithm, b"fixture")
+                .unwrap();
+            soft_fido2_crypto::ml_dsa::verify(
+                params,
+                &generated.cose_public_key,
+                b"fixture",
+                &signature,
+            )
+            .unwrap();
+            for wrong in [other, -7, -19, -35, -51] {
+                assert_eq!(
+                    provider.sign(&generated.key, wrong, b"fixture"),
+                    Err(CredentialKeyError::UnsupportedFormatVersion)
+                );
+            }
+            let mut malformed = generated.key.clone();
+            malformed.format_version = 1;
+            assert_eq!(
+                provider.sign(&malformed, algorithm, b"fixture"),
+                Err(CredentialKeyError::UnsupportedFormatVersion)
+            );
+            malformed.format_version = version;
+            malformed.material = SecBytes::from_slice(&[0; 31]);
+            assert_eq!(
+                provider.sign(&malformed, algorithm, b"fixture"),
+                Err(CredentialKeyError::InvalidKeyMaterial)
+            );
+        }
     }
 
     #[test]

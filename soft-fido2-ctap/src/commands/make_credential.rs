@@ -455,14 +455,7 @@ fn validate_and_choose_algorithm<C: AuthenticatorCallbacks, K: CredentialKeyProv
         }
 
         if chosen_alg.is_none()
-            && auth.config().algorithms.contains(&param.alg)
-            && auth.key_provider().supports_algorithm(param.alg)
-        {
-            chosen_alg = Some(param.alg);
-        }
-
-        if chosen_alg.is_none()
-            && matches!(param.alg, -8 | -19)
+            && crate::algorithms::algorithm_enabled(&auth.config().algorithms, param.alg)
             && auth.key_provider().supports_algorithm(param.alg)
         {
             chosen_alg = Some(param.alg);
@@ -980,49 +973,8 @@ fn build_authenticator_data(
     Ok(auth_data)
 }
 
-/// Build COSE public key
-///
-/// For ES256 (P-256):
-/// { 1: 2, 3: -7, -1: 1, -2: x, -3: y }
-///
-/// For Ed25519 (-19):
-/// { 1: 1, 3: -19, -1: 6, -2: x }
-fn build_cose_public_key(public_key: &[u8], algorithm: i32) -> Result<Vec<u8>> {
-    match algorithm {
-        -8 | -19 => {
-            // EdDSA (-8) / Ed25519 (-19) - OKP format
-            // Public key is 32 bytes
-            if public_key.len() != 32 {
-                return Err(StatusCode::InvalidParameter);
-            }
-
-            MapBuilder::new()
-                .insert(1, 1)? // kty: OKP (Octet Key Pair)
-                .insert(3, algorithm)? // alg: EdDSA (-8) or Ed25519 (-19)
-                .insert(-1, 6)? // crv: Ed25519
-                .insert_bytes(-2, public_key)? // x: public key
-                .build()
-        }
-        _ => {
-            // ES256 (P-256) - EC2 format
-            // Public key is in uncompressed SEC1 format: 0x04 || x || y
-            if public_key.len() != 65 || public_key[0] != 0x04 {
-                return Err(StatusCode::InvalidParameter);
-            }
-
-            let x = &public_key[1..33];
-            let y = &public_key[33..65];
-
-            MapBuilder::new()
-                .insert(1, 2)? // kty: EC2
-                .insert(3, algorithm)? // alg
-                .insert(-1, 1)? // crv: P-256
-                .insert_bytes(-2, x)? // x coordinate
-                .insert_bytes(-3, y)? // y coordinate
-                .build()
-        }
-    }
-}
+// Keep the internal name used by the existing CTAP tests.
+use crate::algorithms::encode_cose_public_key as build_cose_public_key;
 
 /// Build attestation statement
 fn build_attestation_statement(signature: &[u8], alg: i32) -> Result<crate::cbor::Value> {
@@ -1106,6 +1058,40 @@ mod tests {
         // Should choose the first supported algorithm (EdDSA in this case)
         let result = validate_and_choose_algorithm(&auth, &params);
         assert_eq!(result.unwrap(), -8);
+    }
+
+    #[test]
+    fn p384_selection_and_wrapped_credential() {
+        use crate::authenticator::{Authenticator, AuthenticatorConfig};
+        use crate::test_utils::MockCallbacks;
+
+        let config = AuthenticatorConfig::new().with_algorithms(vec![-35, -51, -7]);
+        let auth = Authenticator::new(config, MockCallbacks);
+        let params = vec![
+            PublicKeyCredentialParameters {
+                cred_type: "public-key".to_string(),
+                alg: -51,
+            },
+            PublicKeyCredentialParameters {
+                cred_type: "public-key".to_string(),
+                alg: -35,
+            },
+        ];
+        assert_eq!(validate_and_choose_algorithm(&auth, &params).unwrap(), -51);
+        let generated = auth.key_provider().generate(-51).unwrap();
+        let id = auth
+            .wrap_credential(&generated.key, "example.com", -51)
+            .unwrap();
+        assert!(id.len() <= 128);
+        let (key, alg) = auth.unwrap_credential_for_rp(&id, "example.com").unwrap();
+        assert_eq!(alg, -51);
+        assert_eq!(key, generated.key);
+        assert!(auth.unwrap_credential_for_rp(&id, "other.example").is_err());
+        let default = Authenticator::new(AuthenticatorConfig::new(), MockCallbacks);
+        assert_eq!(
+            validate_and_choose_algorithm(&default, &params),
+            Err(StatusCode::UnsupportedAlgorithm)
+        );
     }
 
     #[test]
