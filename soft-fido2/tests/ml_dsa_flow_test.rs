@@ -29,11 +29,7 @@ fn command(code: u8, map: Vec<(Value, Value)>) -> Vec<u8> {
 struct Handler(Authenticator<TestCallbacks>);
 
 impl CommandHandler for Handler {
-    fn handle_command(
-        &mut self,
-        cmd: Cmd,
-        data: &[u8],
-    ) -> soft_fido2_transport::Result<Vec<u8>> {
+    fn handle_command(&mut self, cmd: Cmd, data: &[u8]) -> soft_fido2_transport::Result<Vec<u8>> {
         assert_eq!(cmd, Cmd::Cbor);
         let mut response = Vec::new();
         self.0.handle(data, &mut response).unwrap();
@@ -42,7 +38,9 @@ impl CommandHandler for Handler {
 }
 
 fn exchange(handler: &mut CtapHidHandler<Handler>, cid: u32, cmd: Cmd, data: Vec<u8>) -> Vec<u8> {
-    let packets = Message::new(cid, cmd, data, Some(7609)).to_packets().unwrap();
+    let packets = Message::new(cid, cmd, data, Some(7609))
+        .to_packets()
+        .unwrap();
     let mut response = Vec::new();
     let count = packets.len();
     for (i, packet) in packets.into_iter().enumerate() {
@@ -57,7 +55,10 @@ fn exchange(handler: &mut CtapHidHandler<Handler>, cid: u32, cmd: Cmd, data: Vec
     assert_eq!(decoded.cmd, cmd);
     if cmd == Cmd::Cbor {
         assert!(response.len() > 1, "ML-DSA response must be fragmented");
-        assert_eq!(response.len(), 1 + decoded.data.len().saturating_sub(57).div_ceil(59));
+        assert_eq!(
+            response.len(),
+            1 + decoded.data.len().saturating_sub(57).div_ceil(59)
+        );
         assert!(Message::from_packets(&response[..response.len() - 1], Some(7609)).is_err());
     }
     decoded.data
@@ -70,7 +71,9 @@ fn spki(params: ParameterSet, public: &[u8]) -> Vec<u8> {
         ParameterSet::MlDsa44 => 17,
         ParameterSet::MlDsa65 => 18,
     };
-    let algorithm = [0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, oid_last];
+    let algorithm = [
+        0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, oid_last,
+    ];
     let length = (public.len() + 1) as u16;
     let outer = (algorithm.len() + 4 + usize::from(length)) as u16;
     let mut der = vec![0x30, 0x82];
@@ -98,7 +101,9 @@ fn verify_openssl(params: ParameterSet, key: &[u8], message: &[u8], signature: &
     let run = |message: &[u8]| {
         std::fs::write(&msg_file, message).unwrap();
         std::process::Command::new("openssl")
-            .args(["pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey"])
+            .args([
+                "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey",
+            ])
             .arg(&key_file)
             .arg("-in")
             .arg(&msg_file)
