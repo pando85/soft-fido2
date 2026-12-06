@@ -250,7 +250,7 @@ pub trait CredentialKeyProvider {
 /// Default software credential key provider
 ///
 /// Legacy software keys use format v1. Experimental ML-DSA-44 and ML-DSA-65
-/// use distinct formats v3 and v4 with 32-byte seeds; v2 is reserved for P-384.
+/// use distinct formats v3 and v4 with 32-byte seeds; P-384 uses format v2.
 pub struct SoftwareCredentialKeyProvider;
 
 #[cfg(feature = "experimental-ml-dsa")]
@@ -295,6 +295,19 @@ impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
         }
 
         match algorithm {
+            crate::algorithms::ES384 | crate::algorithms::ESP384 => {
+                let (sk, pk) = soft_fido2_crypto::ecdsa_p384::generate_keypair()
+                    .map_err(|e| CredentialKeyError::TransientFailure(alloc::format!("{:?}", e)))?;
+                let key = CredentialKey::new(
+                    CredentialKeyProviderId::software(),
+                    2,
+                    SecBytes::from_slice(&sk[..]),
+                );
+                Ok(GeneratedCredentialKey {
+                    key,
+                    cose_public_key: pk,
+                })
+            }
             -8 | -19 => {
                 let (sk, pk) = soft_fido2_crypto::eddsa::generate_keypair();
                 let key = CredentialKey::software(SecBytes::from_slice(&sk[..]));
@@ -340,11 +353,26 @@ impl CredentialKeyProvider for SoftwareCredentialKeyProvider {
             return soft_fido2_crypto::ml_dsa::sign(params, &seed, message)
                 .map_err(|e| CredentialKeyError::TransientFailure(alloc::format!("{:?}", e)));
         }
+        let key_bytes = key.material.as_slice();
+        if matches!(
+            algorithm,
+            crate::algorithms::ES384 | crate::algorithms::ESP384
+        ) {
+            if key.format_version != 2 {
+                return Err(CredentialKeyError::UnsupportedFormatVersion);
+            }
+            if key_bytes.len() != 48 {
+                return Err(CredentialKeyError::InvalidKeyMaterial);
+            }
+            let mut scalar = zeroize::Zeroizing::new([0u8; 48]);
+            scalar.copy_from_slice(key_bytes);
+            return soft_fido2_crypto::ecdsa_p384::sign(&scalar, message)
+                .map_err(|_| CredentialKeyError::InvalidKeyMaterial);
+        }
         if key.format_version != 1 {
             return Err(CredentialKeyError::UnsupportedFormatVersion);
         }
 
-        let key_bytes = key.material.as_slice();
         if key_bytes.len() != 32 {
             return Err(CredentialKeyError::InvalidKeyMaterial);
         }
@@ -425,6 +453,34 @@ mod tests {
     }
 
     #[test]
+    fn p384_provider_versions_and_signatures() {
+        let provider = SoftwareCredentialKeyProvider;
+        for algorithm in [crate::algorithms::ES384, crate::algorithms::ESP384] {
+            let mut generated = provider.generate(algorithm).unwrap();
+            assert_eq!(generated.key.format_version, 2);
+            assert_eq!(generated.key.material.as_slice().len(), 48);
+            let signature = provider
+                .sign(&generated.key, algorithm, b"message")
+                .unwrap();
+            soft_fido2_crypto::ecdsa_p384::verify(
+                &generated.cose_public_key,
+                b"message",
+                &signature,
+            )
+            .unwrap();
+            assert_eq!(
+                provider.sign(&generated.key, -7, b"message"),
+                Err(CredentialKeyError::UnsupportedFormatVersion)
+            );
+            generated.key.format_version = 1;
+            assert_eq!(
+                provider.sign(&generated.key, algorithm, b"message"),
+                Err(CredentialKeyError::UnsupportedFormatVersion)
+            );
+        }
+    }
+
+    #[test]
     fn test_software_sign_rejects_non_software_key() {
         let provider = SoftwareCredentialKeyProvider;
         let key = CredentialKey::new(
@@ -479,7 +535,7 @@ mod tests {
                 &signature,
             )
             .unwrap();
-            for wrong in [other, -7, -19] {
+            for wrong in [other, -7, -19, -35, -51] {
                 assert_eq!(
                     provider.sign(&generated.key, wrong, b"fixture"),
                     Err(CredentialKeyError::UnsupportedFormatVersion)

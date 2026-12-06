@@ -17,6 +17,7 @@ experimental-ml-dsa = ["dep:ml-dsa"]
 [dependencies]
 # Cryptography
 p256.workspace = true
+p384.workspace = true
 sha2.workspace = true
 hmac.workspace = true
 hkdf.workspace = true
