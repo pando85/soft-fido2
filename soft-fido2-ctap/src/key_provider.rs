@@ -254,9 +254,7 @@ pub trait CredentialKeyProvider {
 pub struct SoftwareCredentialKeyProvider;
 
 #[cfg(feature = "experimental-ml-dsa")]
-fn ml_dsa_parameters(
-    algorithm: i32,
-) -> Option<(soft_fido2_crypto::ml_dsa::ParameterSet, u16)> {
+fn ml_dsa_parameters(algorithm: i32) -> Option<(soft_fido2_crypto::ml_dsa::ParameterSet, u16)> {
     use soft_fido2_crypto::ml_dsa::ParameterSet;
     match algorithm {
         crate::algorithms::ML_DSA_44 => Some((ParameterSet::MlDsa44, 3)),

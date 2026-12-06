@@ -4,9 +4,9 @@
 mod common;
 
 use common::TestCallbacks;
-use soft_fido2_crypto::ml_dsa::{self, ParameterSet};
 use sha2::{Digest, Sha256};
 use soft_fido2::{Authenticator, AuthenticatorConfig, AuthenticatorOptions};
+use soft_fido2_crypto::ml_dsa::{self, ParameterSet};
 use soft_fido2_ctap::cbor::{MapParser, Value};
 
 const RP: &str = "ml-dsa-test.example";
@@ -25,13 +25,7 @@ fn command(code: u8, map: Vec<(Value, Value)>) -> Vec<u8> {
     request
 }
 
-fn verify(
-    params: ParameterSet,
-    key: &[u8],
-    auth_data: &[u8],
-    hash: &[u8],
-    signature: &[u8],
-) {
+fn verify(params: ParameterSet, key: &[u8], auth_data: &[u8], hash: &[u8], signature: &[u8]) {
     let mut message = auth_data.to_vec();
     message.extend_from_slice(hash);
     assert_eq!(signature.len(), params.signature_len());
