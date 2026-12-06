@@ -16,7 +16,40 @@ WebAuthn authentication flows.
 - **no_std Support** - Core protocol and cryptography work in embedded environments
 - **Multiple Transports** - USB HID and Linux UHID virtual device support
 - **Testing-First** - Designed for WebAuthn integration testing and development
-- **Well-Audited Crypto** - Uses industry-standard cryptographic libraries (p256, sha2, aes)
+- **Cryptographic agility** - ES256 and Ed25519, opt-in ES384/ESP384, and experimental ML-DSA-44/65
+
+## Signature algorithm configuration
+
+The default registration algorithms are unchanged. Software P-384 credentials
+(ES384, COSE -35; ESP384, COSE -51) can be enabled explicitly:
+
+```rust
+use soft_fido2::AuthenticatorConfig;
+
+let config = AuthenticatorConfig::builder()
+    .algorithms(vec![-7, -19, -35, -51])
+    .build();
+```
+
+ML-DSA-44 (-48) and ML-DSA-65 (-49) additionally require the
+`experimental-ml-dsa` Cargo feature on the consuming application:
+
+```toml
+soft-fido2 = { version = "0.21", features = ["experimental-ml-dsa"] }
+```
+
+Include the desired ML-DSA identifiers in the configured registration
+algorithms. The first mutually supported algorithm in the client's list is
+selected; enabling an algorithm does not force the RP to offer it.
+Existing credentials retain their algorithm. Upgrade all readers and writers
+before enabling new provider key formats, and keep recovery credentials.
+
+**Experimental status:** ML-DSA signatures and CTAPHID framing have independent
+OpenSSL test coverage in CI. Actual UHID/browser/RP interoperability, official
+known-answer vectors and independent security review remain release gates for
+production use. P-384 is classical, not post-quantum. PIN/UV key agreement is
+unchanged. This is not a FIDO certification or a claim of end-to-end
+post-quantum security.
 
 ## Architecture
 

@@ -7,6 +7,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v0.21.0](https://github.com/pando85/soft-fido2/tree/v0.21.0) - 2026-12-06
+
+### Added
+
+- Shared COSE algorithm policy and public-key encoding, with provider capability filtering.
+- Optional ES384 and ESP384 software credentials (P-384/SHA-384), including
+  resident and wrapped credentials. Existing default algorithms are unchanged.
+- Experimental ML-DSA-44 and ML-DSA-65 software credentials, gated by the
+  `experimental-ml-dsa` Cargo feature and explicit registration configuration.
+  ML-DSA-87 is not supported.
+- Independent OpenSSL verification of P-384 and ML-DSA attestation/assertion
+  signatures, including fragmented ML-DSA CTAPHID exchanges in memory.
+- Preserve distinct provider key formats: v1 for legacy software keys, v2 for
+  P-384 scalars, v3/v4 for ML-DSA-44/65 seeds.
+
+### Security
+
+- Honor explicit algorithm allowlists and reject unsupported algorithm/key-format
+  combinations. Ed25519 identifier aliases require an enabled Ed25519 algorithm.
+- ML-DSA is experimental, not a production security or certification claim.
+  Actual UHID/browser/RP interoperability, official known-answer vectors and
+  independent implementation review remain outstanding. PIN/UV key agreement is
+  unchanged and is not post-quantum.
+- New software key formats are not readable by older providers. Update all
+  consumers before opting in; disabling new registration does not migrate or
+  revoke an existing credential.
+
 ### Fixed
 
 - Keep non-discoverable credential IDs independent of RP ID length (#190), and enforce both
