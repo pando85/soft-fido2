@@ -64,6 +64,21 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libudev-dev
       - run: cargo test -p soft-fido2 --features experimental-ml-dsa --test ml_dsa_flow_test
 
+  ml-dsa-independent:
+    name: ML-DSA independent OpenSSL verification
+    runs-on: ubuntu-26.04
+    env:
+      SOFT_FIDO2_REQUIRE_OPENSSL_ML_DSA: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libudev-dev openssl
+      - run: |
+          openssl version
+          openssl list -signature-algorithms | grep -i ML-DSA-44
+          openssl list -signature-algorithms | grep -i ML-DSA-65
+      - run: cargo test -p soft-fido2 --features experimental-ml-dsa --test ml_dsa_flow_test
+
   build:
     strategy:
       fail-fast: false

@@ -40,6 +40,7 @@ secstr = { version = "0.5", optional = true }
 spin.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 lazy_static.workspace = true
 base64.workspace = true
 serial_test.workspace = true

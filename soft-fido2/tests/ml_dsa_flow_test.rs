@@ -1,4 +1,4 @@
-//! Experimental ML-DSA CTAP ceremonies; same-library verification, not independent validation.
+//! ML-DSA ceremonies over CTAPHID framing, with mandatory OpenSSL verification in dedicated CI.
 #![cfg(all(feature = "std", feature = "experimental-ml-dsa"))]
 
 mod common;
@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use soft_fido2::{Authenticator, AuthenticatorConfig, AuthenticatorOptions};
 use soft_fido2_crypto::ml_dsa::{self, ParameterSet};
 use soft_fido2_ctap::cbor::{MapParser, Value};
+use soft_fido2_transport::{Cmd, CommandHandler, CtapHidHandler, Message};
 
 const RP: &str = "ml-dsa-test.example";
 
@@ -25,11 +26,104 @@ fn command(code: u8, map: Vec<(Value, Value)>) -> Vec<u8> {
     request
 }
 
+struct Handler(Authenticator<TestCallbacks>);
+
+impl CommandHandler for Handler {
+    fn handle_command(
+        &mut self,
+        cmd: Cmd,
+        data: &[u8],
+    ) -> soft_fido2_transport::Result<Vec<u8>> {
+        assert_eq!(cmd, Cmd::Cbor);
+        let mut response = Vec::new();
+        self.0.handle(data, &mut response).unwrap();
+        Ok(response)
+    }
+}
+
+fn exchange(handler: &mut CtapHidHandler<Handler>, cid: u32, cmd: Cmd, data: Vec<u8>) -> Vec<u8> {
+    let packets = Message::new(cid, cmd, data, Some(7609)).to_packets().unwrap();
+    let mut response = Vec::new();
+    let count = packets.len();
+    for (i, packet) in packets.into_iter().enumerate() {
+        let reply = handler.process_packet(packet).unwrap();
+        if i + 1 < count {
+            assert!(reply.is_empty());
+        }
+        response.extend(reply);
+    }
+    let decoded = Message::from_packets(&response, Some(7609)).unwrap();
+    assert_eq!(decoded.cid, cid);
+    assert_eq!(decoded.cmd, cmd);
+    if cmd == Cmd::Cbor {
+        assert!(response.len() > 1, "ML-DSA response must be fragmented");
+        assert_eq!(response.len(), 1 + decoded.data.len().saturating_sub(57).div_ceil(59));
+        assert!(Message::from_packets(&response[..response.len() - 1], Some(7609)).is_err());
+    }
+    decoded.data
+}
+
+// RFC 9881 SubjectPublicKeyInfo: AlgorithmIdentifier with OID only, then
+// a BIT STRING containing the raw public key (zero unused bits).
+fn spki(params: ParameterSet, public: &[u8]) -> Vec<u8> {
+    let oid_last = match params {
+        ParameterSet::MlDsa44 => 17,
+        ParameterSet::MlDsa65 => 18,
+    };
+    let algorithm = [0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, oid_last];
+    let length = (public.len() + 1) as u16;
+    let outer = (algorithm.len() + 4 + usize::from(length)) as u16;
+    let mut der = vec![0x30, 0x82];
+    der.extend_from_slice(&outer.to_be_bytes());
+    der.extend_from_slice(&algorithm);
+    der.extend_from_slice(&[0x03, 0x82]);
+    der.extend_from_slice(&length.to_be_bytes());
+    der.push(0);
+    der.extend_from_slice(public);
+    der
+}
+
+fn verify_openssl(params: ParameterSet, key: &[u8], message: &[u8], signature: &[u8]) {
+    // The dedicated job sets this flag; it must fail rather than skip if
+    // OpenSSL is unavailable or lacks ML-DSA support.
+    if std::env::var_os("SOFT_FIDO2_REQUIRE_OPENSSL_ML_DSA").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = dir.path().join("key.der");
+    let msg_file = dir.path().join("message");
+    let sig_file = dir.path().join("signature");
+    std::fs::write(&key_file, spki(params, key)).unwrap();
+    std::fs::write(&sig_file, signature).unwrap();
+    let run = |message: &[u8]| {
+        std::fs::write(&msg_file, message).unwrap();
+        std::process::Command::new("openssl")
+            .args(["pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey"])
+            .arg(&key_file)
+            .arg("-in")
+            .arg(&msg_file)
+            .arg("-sigfile")
+            .arg(&sig_file)
+            .output()
+            .expect("OpenSSL ML-DSA verifier required")
+    };
+    let result = run(message);
+    assert!(
+        result.status.success(),
+        "OpenSSL verification failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mut tampered = message.to_vec();
+    tampered[0] ^= 1;
+    assert!(!run(&tampered).status.success());
+}
+
 fn verify(params: ParameterSet, key: &[u8], auth_data: &[u8], hash: &[u8], signature: &[u8]) {
     let mut message = auth_data.to_vec();
     message.extend_from_slice(hash);
     assert_eq!(signature.len(), params.signature_len());
     ml_dsa::verify(params, key, &message, signature).unwrap();
+    verify_openssl(params, key, &message, signature);
     message[0] ^= 1;
     assert!(ml_dsa::verify(params, key, &message, signature).is_err());
 }
@@ -48,7 +142,12 @@ fn ml_dsa_resident_and_nonresident_ctap_ceremonies() {
                         .with_user_verification(Some(true)),
                 )
                 .build();
-            let mut auth = Authenticator::with_config(callbacks.clone(), config).unwrap();
+            let auth = Authenticator::with_config(callbacks.clone(), config).unwrap();
+            let mut handler = CtapHidHandler::new(Handler(auth));
+            let nonce = vec![0x42; 8];
+            let init = exchange(&mut handler, 0xffffffff, Cmd::Init, nonce.clone());
+            assert_eq!(&init[..8], nonce.as_slice());
+            let cid = u32::from_be_bytes(init[8..12].try_into().unwrap());
             let registration_hash = [0x42; 32];
             let registration = command(
                 0x01,
@@ -84,8 +183,7 @@ fn ml_dsa_resident_and_nonresident_ctap_ceremonies() {
                     ),
                 ],
             );
-            let mut response = Vec::new();
-            auth.handle(&registration, &mut response).unwrap();
+            let response = exchange(&mut handler, cid, Cmd::Cbor, registration);
             assert_eq!(response[0], 0, "MakeCredential: {algorithm}, rk={resident}");
             assert!(response.len() <= 7609);
             let registration = MapParser::from_bytes(&response[1..]).unwrap();
@@ -140,8 +238,7 @@ fn ml_dsa_resident_and_nonresident_ctap_ceremonies() {
                     ),
                 ],
             );
-            response.clear();
-            auth.handle(&assertion, &mut response).unwrap();
+            let response = exchange(&mut handler, cid, Cmd::Cbor, assertion);
             assert_eq!(response[0], 0, "GetAssertion: {algorithm}, rk={resident}");
             assert!(response.len() <= 7609);
             let assertion = MapParser::from_bytes(&response[1..]).unwrap();
