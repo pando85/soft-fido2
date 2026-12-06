@@ -59,6 +59,10 @@ jobs:
       - run: cargo test -p soft-fido2-crypto --no-default-features --features experimental-ml-dsa
       - run: cargo clippy -p soft-fido2-crypto --no-default-features --features experimental-ml-dsa -- --deny warnings
       - run: cargo test -p soft-fido2-ctap
+      - run: cargo test -p soft-fido2-ctap --features experimental-ml-dsa
+      - run: cargo check -p soft-fido2-ctap --no-default-features --features experimental-ml-dsa
+      - run: sudo apt-get update && sudo apt-get install -y libudev-dev
+      - run: cargo test -p soft-fido2 --features experimental-ml-dsa --test ml_dsa_flow_test
 
   build:
     strategy:

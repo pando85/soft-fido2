@@ -11,14 +11,15 @@ use crate::{
 pub const ES256: i32 = -7;
 pub const EDDSA: i32 = -8;
 pub const ED25519: i32 = -19;
-/// RFC 9964 ML-DSA-44 identifier (encoding only until provider support lands).
+/// RFC 9964 ML-DSA-44 identifier (experimental software support).
 pub const ML_DSA_44: i32 = -48;
-/// RFC 9964 ML-DSA-65 identifier (encoding only until provider support lands).
+/// RFC 9964 ML-DSA-65 identifier (experimental software support).
 pub const ML_DSA_65: i32 = -49;
 
 /// Whether a COSE identifier has a built-in software implementation.
 pub fn software_supports_algorithm(algorithm: i32) -> bool {
     matches!(algorithm, ES256 | EDDSA | ED25519)
+        || (cfg!(feature = "experimental-ml-dsa") && matches!(algorithm, ML_DSA_44 | ML_DSA_65))
 }
 
 /// Check configured registration policy, retaining the existing Ed25519 alias
@@ -101,7 +102,10 @@ mod tests {
                 encode_cose_public_key(&key[..size - 1], algorithm),
                 Err(StatusCode::InvalidParameter)
             );
-            assert!(!software_supports_algorithm(algorithm));
+            assert_eq!(
+                software_supports_algorithm(algorithm),
+                cfg!(feature = "experimental-ml-dsa")
+            );
         }
     }
 

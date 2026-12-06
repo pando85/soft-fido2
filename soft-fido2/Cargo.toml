@@ -11,6 +11,7 @@ version.workspace = true
 
 [features]
 default = ["std", "usb"]
+experimental-ml-dsa = ["soft-fido2-ctap/experimental-ml-dsa", "soft-fido2-crypto/experimental-ml-dsa"]
 # Enable standard library (required for transport layers)
 std = ["soft-fido2-crypto/std", "soft-fido2-ctap/std", "soft-fido2-transport", "dep:secstr"]
 # Enable USB HID transport (requires std and libudev on Linux)

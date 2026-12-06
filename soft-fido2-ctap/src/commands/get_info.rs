@@ -349,8 +349,29 @@ mod tests {
     }
 
     #[test]
+    fn experimental_algorithms_require_feature_and_config() {
+        let config = AuthenticatorConfig::new().with_algorithms(vec![-48, -49]);
+        let auth = Authenticator::new(config, MockCallbacks);
+        let response = handle(&auth).unwrap();
+        let parser = MapParser::from_bytes(&response).unwrap();
+        assert_eq!(
+            parser.contains_key(keys::ALGORITHMS),
+            cfg!(feature = "experimental-ml-dsa")
+        );
+
+        let auth = Authenticator::new(AuthenticatorConfig::new(), MockCallbacks);
+        let response = handle(&auth).unwrap();
+        let parser = MapParser::from_bytes(&response).unwrap();
+        let entries = parser.get_raw(keys::ALGORITHMS).unwrap();
+        let crate::cbor::Value::Array(entries) = entries else {
+            panic!("expected algorithm array");
+        };
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
     fn unsupported_provider_algorithm_is_not_advertised() {
-        let config = AuthenticatorConfig::new().with_algorithms(vec![-49]);
+        let config = AuthenticatorConfig::new().with_algorithms(vec![-50]);
         let auth = Authenticator::new(config, MockCallbacks);
         let response = handle(&auth).unwrap();
         let parser = MapParser::from_bytes(&response).unwrap();
