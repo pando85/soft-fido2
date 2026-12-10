@@ -29,7 +29,7 @@ zeroize.workspace = true
 thiserror = { workspace = true, optional = true }
 ed25519-dalek = { version = "3.0", features = ["zeroize"] }
 
-ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"], optional = true }
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "rand_core", "zeroize"], optional = true }
 
 [dev-dependencies]
 hex.workspace = true
