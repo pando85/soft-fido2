@@ -35,9 +35,6 @@ jobs:
         with:
           submodules: true
 
-      - name: Install udev dependency
-        run: sudo apt update && sudo apt -y install libudev-dev
-
       - name: Install stable toolchain
         id: toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -51,7 +48,7 @@ jobs:
 
   experimental-ml-dsa:
     name: Experimental ML-DSA primitives
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -66,7 +63,7 @@ jobs:
 
   ml-dsa-independent:
     name: ML-DSA independent OpenSSL verification
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-22.04
     env:
       SOFT_FIDO2_REQUIRE_OPENSSL_ML_DSA: "1"
     steps:
