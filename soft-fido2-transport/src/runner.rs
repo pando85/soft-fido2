@@ -7,6 +7,9 @@
 //! - HID packet I/O
 //! - CTAP HID protocol (message assembly, built-in commands)
 //! - Command dispatching to protocol layer
+//! - CTAPHID_KEEPALIVE packets while a request is processed (see
+//!   [`CtapHidHandler::process_packet_with_keepalive`]; set the interval with
+//!   [`AuthenticatorRunner::set_keepalive_interval`])
 //!
 //! # Example
 //!
@@ -45,6 +48,8 @@
 use crate::handler::CtapHidHandler;
 use crate::usb::UsbTransport;
 use crate::{CommandHandler, Error, Result};
+
+use std::time::Duration;
 
 /// Authenticator runner with USB HID transport
 ///
@@ -101,10 +106,19 @@ impl<H: CommandHandler> AuthenticatorRunner<H> {
         self.timeout_ms = timeout_ms;
     }
 
+    /// Set the interval between keepalive packets sent while a request is processed
+    ///
+    /// Defaults to [`crate::DEFAULT_KEEPALIVE_INTERVAL`] (100 ms). A zero interval disables
+    /// keepalives.
+    pub fn set_keepalive_interval(&mut self, interval: Duration) {
+        self.handler.set_keepalive_interval(interval);
+    }
+
     /// Process one packet
     ///
     /// Reads a packet from USB, processes it through the CTAP HID handler,
-    /// and writes any response packets back to USB.
+    /// and writes any response packets back to USB. While a request is processed,
+    /// CTAPHID_KEEPALIVE packets are written on its channel so the host keeps waiting.
     ///
     /// Returns Ok(true) if a packet was processed, Ok(false) if timeout.
     pub fn process_one(&mut self) -> Result<bool> {
@@ -114,8 +128,14 @@ impl<H: CommandHandler> AuthenticatorRunner<H> {
             None => return Ok(false), // Timeout
         };
 
-        // Process through CTAP HID handler
-        let response_packets = self.handler.process_packet(packet)?;
+        // Process through CTAP HID handler, sending keepalives while the request runs.
+        // The transport is `Send` but not `Sync`, so the keepalive thread borrows it uniquely.
+        let transport = &mut self.transport;
+        let response_packets = self
+            .handler
+            .process_packet_with_keepalive(packet, move |keepalive| {
+                transport.write_packet(keepalive)
+            })?;
 
         // Write response packets to USB
         for response_packet in response_packets {

@@ -124,6 +124,28 @@ impl ErrorCode {
     }
 }
 
+/// CTAPHID_KEEPALIVE status codes
+///
+/// Sent as the one-byte payload of a [`Cmd::Keepalive`] packet while the authenticator is
+/// still working on a request.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum KeepaliveStatus {
+    /// The authenticator is still processing the current request
+    Processing = 0x01,
+
+    /// The authenticator is waiting for user presence
+    UpNeeded = 0x02,
+}
+
+impl KeepaliveStatus {
+    /// Convert to u8 value
+    pub fn to_u8(self) -> u8 {
+        self as u8
+    }
+}
+
 /// A single 64-byte HID packet
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packet {
@@ -254,6 +276,20 @@ impl Packet {
         packet[4] = Cmd::Error.to_u8_init();
         packet[5..7].copy_from_slice(&1u16.to_be_bytes()); // Length = 1
         packet[7] = error_code.to_u8();
+
+        Packet::from_bytes(packet)
+    }
+
+    /// Create a CTAPHID_KEEPALIVE packet
+    ///
+    /// The authenticator sends this on the channel of a request it is still processing, so
+    /// the host keeps waiting for the response.
+    pub fn new_keepalive(cid: u32, status: KeepaliveStatus) -> Self {
+        let mut packet = [0u8; PACKET_SIZE];
+        packet[0..4].copy_from_slice(&cid.to_be_bytes());
+        packet[4] = Cmd::Keepalive.to_u8_init();
+        packet[5..7].copy_from_slice(&1u16.to_be_bytes()); // Length = 1
+        packet[7] = status.to_u8();
 
         Packet::from_bytes(packet)
     }
@@ -441,6 +477,20 @@ mod tests {
         assert_eq!(packet.cmd(), Some(Cmd::Error));
         assert_eq!(packet.payload_len(), Some(1));
         assert_eq!(packet.payload()[0], ErrorCode::InvalidCmd.to_u8());
+    }
+
+    #[test]
+    fn test_keepalive_packet() {
+        let packet = Packet::new_keepalive(0x0BADCAFE, KeepaliveStatus::Processing);
+
+        assert_eq!(packet.cid(), 0x0BADCAFE);
+        assert_eq!(packet.as_bytes()[4], 0xBB);
+        assert_eq!(packet.cmd(), Some(Cmd::Keepalive));
+        assert_eq!(packet.payload_len(), Some(1));
+        assert_eq!(packet.payload()[0], 0x01);
+
+        let packet = Packet::new_keepalive(0x0BADCAFE, KeepaliveStatus::UpNeeded);
+        assert_eq!(packet.payload()[0], 0x02);
     }
 
     #[test]

@@ -50,6 +50,7 @@
 //! - Counter-based replay protection
 //! - Extension support (credProtect, hmac-secret)
 //! - Custom USB device IDs (vendor ID, product ID, device name)
+//! - CTAPHID keepalive while a request is processed
 
 // This example only works on Linux (requires UHID)
 #[cfg(not(target_os = "linux"))]
@@ -150,10 +151,14 @@ impl<C: AuthenticatorCallbacks> UhidAuthenticator<C> {
                 // Parse packet
                 let packet = soft_fido2_transport::Packet::from_bytes(packet_data);
 
-                // Process through CTAP HID handler
+                // Process through CTAP HID handler. While a request waits (e.g. for the
+                // user), keepalives are written so the browser does not give up on it.
+                let device = &self.device;
                 let response_packets = self
                     .handler
-                    .process_packet(packet)
+                    .process_packet_with_keepalive(packet, |keepalive| {
+                        device.write_packet(keepalive.as_bytes())
+                    })
                     .map_err(|_| Error::Other)?;
 
                 // Write response packets

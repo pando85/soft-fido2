@@ -4,6 +4,8 @@
 //! - CTAP HID protocol (message framing, fragmentation, reassembly)
 //! - Channel management (CID allocation, message assembly, timeouts)
 //! - Command handler abstraction for processing CTAP messages
+//! - CTAPHID_KEEPALIVE while a request is processed
+//!   ([`CtapHidHandler::process_packet_with_keepalive`])
 //! - USB HID transport (via hidapi) - requires "usb" feature
 //! - Linux UHID virtual device support (for testing)
 //!
@@ -27,9 +29,9 @@ pub mod usb;
 
 // Re-export commonly used types
 pub use channel::ChannelManager;
-pub use ctaphid::{Cmd, Message, Packet};
+pub use ctaphid::{Cmd, KeepaliveStatus, Message, Packet};
 pub use error::{Error, Result};
-pub use handler::{CommandHandler, CtapHidHandler};
+pub use handler::{CommandHandler, CtapHidHandler, DEFAULT_KEEPALIVE_INTERVAL};
 #[cfg(feature = "usb")]
 pub use runner::AuthenticatorRunner;
 #[cfg(target_os = "linux")]
