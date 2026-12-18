@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.22.0](https://github.com/pando85/soft-fido2/tree/v0.22.0) - 2026-12-18
+
+### Added
+
+- transport: Send CTAPHID keepalive while processing requests (#200) ([0d4bccf](https://github.com/pando85/soft-fido2/commit/0d4bccf865809fca9b858c79db9e4c30550a2b1d))
+
+### Build
+
+- deps: Update Rust crate ml-dsa to v0.1.3 (#197) ([521fddf](https://github.com/pando85/soft-fido2/commit/521fddf99621b327315902873ceac22aef875cb1))
+- deps: Update clechasseur/rs-clippy-check action to v6.1.3 (#199) ([8389366](https://github.com/pando85/soft-fido2/commit/8389366217eebc3364446d76b388d913a10b1dc1))
+
 ## [Unreleased]
 
 ## [v0.21.0](https://github.com/pando85/soft-fido2/tree/v0.21.0) - 2026-12-06
