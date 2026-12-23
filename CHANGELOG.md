@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.22.1](https://github.com/pando85/soft-fido2/tree/v0.22.1) - 2026-12-23
+
+### Fixed
+
+- Skip CTAPHID keepalives when the client reads a response (#202) ([fbd6e74](https://github.com/pando85/soft-fido2/commit/fbd6e74d9ab5b3052f0ab5df2a735092eebb74d7))
+
+### Build
+
+- deps: Update dependency ubuntu to v26 (#198) ([6678ac5](https://github.com/pando85/soft-fido2/commit/6678ac5cdafc26fdd63cde66fc670394ebefe57a))
+
 ## [v0.22.0](https://github.com/pando85/soft-fido2/tree/v0.22.0) - 2026-12-18
 
 ### Added
