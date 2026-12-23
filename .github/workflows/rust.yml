@@ -69,12 +69,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y libudev-dev openssl
-      - run: |
+      - run: sudo apt-get update && sudo apt-get install -y libudev-dev
+      - name: Install OpenSSL 3.5 with ML-DSA support
+        run: |
+          cd /tmp
+          curl -fsSL https://www.openssl.org/source/openssl-3.5.0.tar.gz -o openssl-3.5.0.tar.gz
+          tar xzf openssl-3.5.0.tar.gz
+          cd openssl-3.5.0
+          ./config --prefix=/usr/local/openssl --openssldir=/usr/local/openssl/ssl --libdir=lib
+          make -j$(nproc)
+          sudo make install
+          echo "/usr/local/openssl/lib" | sudo tee /etc/ld.so.conf.d/openssl.conf
+          sudo ldconfig
+      - env:
+          PATH: /usr/local/openssl/bin:${{ env.PATH }}
+        run: |
           openssl version
           openssl list -signature-algorithms | grep -i ML-DSA-44
           openssl list -signature-algorithms | grep -i ML-DSA-65
-      - run: cargo test -p soft-fido2 --features experimental-ml-dsa --test ml_dsa_flow_test
+      - env:
+          PATH: /usr/local/openssl/bin:${{ env.PATH }}
+          LD_LIBRARY_PATH: /usr/local/openssl/lib
+        run: cargo test -p soft-fido2 --features experimental-ml-dsa --test ml_dsa_flow_test
 
   build:
     strategy:
