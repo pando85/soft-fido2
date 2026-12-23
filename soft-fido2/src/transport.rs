@@ -278,7 +278,8 @@ impl Transport {
     /// # Arguments
     /// * `cmd` - CTAP authenticator command (0x01=makeCredential, 0x02=getAssertion, 0x04=getInfo, etc.)
     /// * `data` - CBOR-encoded command parameters
-    /// * `timeout_ms` - Timeout in milliseconds for reading response
+    /// * `timeout_ms` - Timeout in milliseconds for reading each response packet. It starts anew
+    ///   with every CTAPHID_KEEPALIVE, so a request may wait longer for the user
     pub fn send_ctap_command(&mut self, cmd: u8, data: &[u8], timeout_ms: i32) -> Result<Vec<u8>> {
         // Use zero-allocation variant and convert to Vec
         let mut buffer = vec![0u8; 7609]; // Max CTAP response size
@@ -297,7 +298,8 @@ impl Transport {
     /// * `cmd` - CTAP command byte (e.g., 0x01 for makeCredential, 0x02 for getAssertion)
     /// * `data` - CBOR-encoded command parameters
     /// * `response` - Buffer to write the response into (should be at least 7609 bytes for max CTAP response)
-    /// * `timeout_ms` - Timeout in milliseconds for reading response
+    /// * `timeout_ms` - Timeout in milliseconds for reading each response packet. It starts anew
+    ///   with every CTAPHID_KEEPALIVE, so a request may wait longer for the user
     ///
     /// # Returns
     ///
@@ -382,56 +384,8 @@ impl Transport {
             inner = self.inner.lock().unwrap();
         }
 
-        // Read response packets (use SmallVec to avoid allocation for small responses)
-        // Most CTAP responses are ≤200 bytes (~4 packets), so we can stack-allocate
-        let mut response_packets: SmallVec<[Packet; 4]> = SmallVec::new();
-
-        loop {
-            drop(inner); // Release lock before read
-            let mut buffer = [0u8; 64];
-            let bytes_read = self.read(&mut buffer, timeout_ms)?;
-            inner = self.inner.lock().unwrap();
-
-            if bytes_read == 0 {
-                return Err(Error::Timeout);
-            }
-
-            // Parse packet
-            let packet = Packet::from_bytes(buffer);
-
-            // Check channel matches
-            if packet.cid() != channel_id {
-                continue; // Wrong channel, ignore
-            }
-
-            // Check for errors
-            if let Some(cmd) = packet.cmd()
-                && matches!(cmd, Cmd::Error)
-            {
-                return Err(Error::Other);
-            }
-
-            response_packets.push(packet);
-
-            // Check if we have all packets
-            if let Some(first) = response_packets.first()
-                && let Some(total_len) = first.payload_len()
-            {
-                let mut received_len = first.payload().len();
-
-                for pkt in &response_packets[1..] {
-                    received_len += pkt.payload().len();
-                }
-
-                if received_len >= total_len as usize {
-                    break;
-                }
-            }
-        }
-
-        // Reassemble message directly into response buffer
-        let response_message =
-            Message::from_packets(&response_packets, None).map_err(|_| Error::Other)?;
+        drop(inner); // Release lock before read
+        let response_message = read_response(channel_id, |buffer| self.read(buffer, timeout_ms))?;
 
         let response_data = response_message.data;
 
@@ -458,6 +412,53 @@ impl Transport {
             _ => Ok("Unknown Transport".to_string()),
         }
     }
+}
+
+/// Read the packets of one response on `channel_id` and reassemble them
+///
+/// `read` fills the buffer with the next packet and returns 0 on timeout. Packets of other
+/// channels are ignored, and so are CTAPHID_KEEPALIVE packets: they only say that the
+/// authenticator is still working on the request, and their payload is not a CTAP status.
+#[cfg(feature = "std")]
+fn read_response(
+    channel_id: u32,
+    mut read: impl FnMut(&mut [u8; 64]) -> Result<usize>,
+) -> Result<Message> {
+    // Most CTAP responses are ≤200 bytes (~4 packets), so we can stack-allocate
+    let mut response_packets: SmallVec<[Packet; 4]> = SmallVec::new();
+
+    loop {
+        let mut buffer = [0u8; 64];
+        if read(&mut buffer)? == 0 {
+            return Err(Error::Timeout);
+        }
+
+        let packet = Packet::from_bytes(buffer);
+
+        if packet.cid() != channel_id {
+            continue; // Wrong channel, ignore
+        }
+
+        match packet.cmd() {
+            Some(Cmd::Keepalive) => continue,
+            Some(Cmd::Error) => return Err(Error::Other),
+            _ => {}
+        }
+
+        response_packets.push(packet);
+
+        // Check if we have all packets
+        if let Some(first) = response_packets.first()
+            && let Some(total_len) = first.payload_len()
+        {
+            let received_len: usize = response_packets.iter().map(|p| p.payload().len()).sum();
+            if received_len >= total_len as usize {
+                break;
+            }
+        }
+    }
+
+    Message::from_packets(&response_packets, None).map_err(|_| Error::Other)
 }
 
 impl Drop for Transport {
@@ -524,6 +525,99 @@ impl TransportList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use soft_fido2_transport::{CommandHandler, CtapHidHandler, KeepaliveStatus};
+
+    use std::collections::VecDeque;
+    use std::thread;
+    use std::time::Duration;
+
+    const CID: u32 = 0x0BADCAFE;
+
+    /// Answers every request after `delay`, like one that waits for user verification.
+    struct SlowAuthenticator {
+        delay: Duration,
+        response: Vec<u8>,
+    }
+
+    impl CommandHandler for SlowAuthenticator {
+        fn handle_command(
+            &mut self,
+            _cmd: Cmd,
+            _data: &[u8],
+        ) -> soft_fido2_transport::Result<Vec<u8>> {
+            thread::sleep(self.delay);
+            Ok(self.response.clone())
+        }
+    }
+
+    /// Read one response from `packets`; an empty queue is a timeout.
+    fn read_from(packets: &mut VecDeque<Packet>) -> Result<Message> {
+        read_response(CID, |buffer| {
+            Ok(packets.pop_front().map_or(0, |packet| {
+                buffer.copy_from_slice(packet.as_bytes());
+                buffer.len()
+            }))
+        })
+    }
+
+    #[test]
+    fn test_slow_response_is_read_after_the_keepalives() {
+        // Status byte and enough data for several packets
+        let mut response = vec![0x00];
+        response.extend(0..200u8);
+        let mut authenticator = CtapHidHandler::new(SlowAuthenticator {
+            delay: Duration::from_millis(100),
+            response: response.clone(),
+        })
+        .with_keepalive_interval(Duration::from_millis(10));
+
+        let request = Message::new(CID, Cmd::Cbor, vec![0x06], None)
+            .to_packets()
+            .unwrap();
+        let mut packets = VecDeque::new();
+        let answer = authenticator
+            .process_packet_with_keepalive(request[0].clone(), |keepalive| {
+                packets.push_back(keepalive.clone());
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        assert!(!packets.is_empty(), "a slow request sends keepalives");
+        packets.extend(answer);
+
+        let message = read_from(&mut packets).unwrap();
+
+        assert_eq!(
+            Error::parse_ctap_response(&message.data),
+            Ok(&response[1..])
+        );
+        assert_eq!(message.cmd, Cmd::Cbor);
+        assert!(packets.is_empty(), "nothing is left for the next request");
+    }
+
+    #[test]
+    fn test_keepalives_without_a_response_time_out() {
+        let mut packets = VecDeque::from([
+            Packet::new_keepalive(CID, KeepaliveStatus::Processing),
+            Packet::new_keepalive(CID, KeepaliveStatus::UpNeeded),
+        ]);
+
+        assert_eq!(read_from(&mut packets), Err(Error::Timeout));
+    }
+
+    #[test]
+    fn test_response_of_another_channel_is_ignored() {
+        let mut packets = VecDeque::new();
+        for (cid, data) in [(CID + 1, vec![0x01]), (CID, vec![0x00, 0xA0])] {
+            packets.extend(
+                Message::new(cid, Cmd::Cbor, data, None)
+                    .to_packets()
+                    .unwrap(),
+            );
+        }
+
+        assert_eq!(read_from(&mut packets).unwrap().data, [0x00, 0xA0]);
+    }
 
     #[test]
     fn test_transport_list_enumerate() {
