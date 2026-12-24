@@ -44,6 +44,9 @@ impl From<PinUvAuthProtocol> for PinProtocol {
 }
 
 /// PIN/UV authentication encapsulation
+///
+/// A wrong PIN ends the key agreement on the authenticator. Before the next attempt with the same
+/// encapsulation, call [`initialize`](Self::initialize) again, or create a new one.
 pub struct PinUvAuthEncapsulation {
     protocol: PinProtocol,
     /// Platform's ECDH secret key (32 bytes, memory-protected)
@@ -84,6 +87,7 @@ impl PinUvAuthEncapsulation {
     /// Initialize the encapsulation by performing key agreement
     ///
     /// This sends clientPin subcommand 0x02 (getKeyAgreement) to the authenticator.
+    /// [`new`](Self::new) does it for the first attempt. Call it again after a wrong PIN.
     pub fn initialize(&mut self, transport: &mut Transport) -> Result<()> {
         // Generate platform key pair (using SecretKey for persistence)
         let platform_secret_key = P256SecretKey::generate();
@@ -163,6 +167,8 @@ impl PinUvAuthEncapsulation {
     /// * `pin` - The user's PIN
     /// * `permissions` - Permission flags (0x01 = makeCredential, 0x02 = getAssertion, etc.)
     /// * `rp_id` - Optional RP ID to scope the permission
+    ///
+    /// After a wrong PIN, call [`initialize`](Self::initialize) before the next attempt.
     pub fn get_pin_uv_auth_token_using_pin_with_permissions(
         &mut self,
         transport: &mut Transport,
@@ -570,7 +576,7 @@ impl PinUvAuthEncapsulation {
     ///
     /// Returns an error if:
     /// - No PIN is set on the authenticator
-    /// - The current PIN is incorrect
+    /// - The current PIN is incorrect (call [`initialize`](Self::initialize) before the next attempt)
     /// - The new PIN length is invalid (must be 4-63 characters)
     /// - The shared secret hasn't been established (call initialize first)
     /// - Communication with the authenticator fails

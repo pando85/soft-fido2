@@ -402,6 +402,8 @@ pub struct AuthenticatorConfig {
     /// Maximum PIN retry attempts (1-8, default 8)
     pub max_pin_retries: u8,
     /// Auto-lock timeout in seconds (0 = permanent lock, default 0)
+    ///
+    /// See [`AuthenticatorConfigBuilder::auto_lock_timeout`] for what it means for guessing.
     pub auto_lock_timeout: u32,
 }
 
@@ -587,7 +589,13 @@ impl AuthenticatorConfigBuilder {
     /// temporarily locked for this many seconds. After the timeout expires,
     /// the retry counter is reset and PIN authentication can be attempted again.
     ///
-    /// When set to 0 (default), PIN is permanently blocked after max retries.
+    /// When set to 0 (default), PIN is permanently blocked after max retries
+    /// until the authenticator is reset.
+    ///
+    /// The timeout replaces the permanent block, so it sets the rate at which a PIN can be
+    /// guessed: `max_pin_retries` attempts per timeout, without end. With `max_pin_retries` of 3
+    /// or less no restart is needed in between, because the three consecutive failures that
+    /// otherwise need one end with the lock. Use a long timeout or a long PIN.
     pub fn auto_lock_timeout(mut self, timeout_seconds: u32) -> Self {
         self.auto_lock_timeout = timeout_seconds;
         self
