@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.22.2](https://github.com/pando85/soft-fido2/tree/v0.22.2) - 2026-12-24
+
+### Fixed
+
+- ctap: Apply the PIN retry rules in the same order on every path (#204) ([ba4bbd6](https://github.com/pando85/soft-fido2/commit/ba4bbd685da67a85ed87054b24487804b5dd2add))
+
 ## [v0.22.1](https://github.com/pando85/soft-fido2/tree/v0.22.1) - 2026-12-23
 
 ### Fixed
