@@ -90,6 +90,11 @@ pub struct AuthenticatorConfig {
     ///
     /// When set to 0 (default), PIN is permanently blocked after max retries
     /// until the authenticator is reset.
+    ///
+    /// The timeout replaces the permanent block, so it sets the rate at which a PIN can be
+    /// guessed: `max_pin_retries` attempts per timeout, without end. With `max_pin_retries` of 3
+    /// or less no restart is needed in between, because the three consecutive failures that
+    /// otherwise need one end with the lock. Use a long timeout or a long PIN.
     pub auto_lock_timeout: u32,
 
     /// Credential wrapping key for non-resident credentials
@@ -273,6 +278,11 @@ impl AuthenticatorConfig {
     ///
     /// When set to 0 (default), PIN is permanently blocked after max retries
     /// until the authenticator is reset.
+    ///
+    /// The timeout replaces the permanent block, so it sets the rate at which a PIN can be
+    /// guessed: `max_pin_retries` attempts per timeout, without end. With `max_pin_retries` of 3
+    /// or less no restart is needed in between, because the three consecutive failures that
+    /// otherwise need one end with the lock. Use a long timeout or a long PIN.
     pub fn with_auto_lock_timeout(mut self, timeout_seconds: u32) -> Self {
         self.auto_lock_timeout = timeout_seconds;
         self
@@ -613,7 +623,30 @@ impl<C: AuthenticatorCallbacks, K: CredentialKeyProvider> Authenticator<C, K> {
         }
 
         self.pin_storage = Some(storage);
+        self.start_missing_pin_lock();
         self
+    }
+
+    /// Start the auto-lock for a PIN that has no retries left and no end of the lock
+    ///
+    /// Such a state was stored without the auto-lock, for example by an earlier version. When it
+    /// cannot be saved, the lock holds in memory and starts again at the next load.
+    fn start_missing_pin_lock(&mut self) {
+        if self.config.auto_lock_timeout > 0
+            && self.is_pin_set()
+            && self.is_pin_blocked()
+            && self.pin_state.locked_until.is_none()
+        {
+            self.pin_state.lock(self.pin_lock_end());
+            let _ = self.save_pin_state();
+        }
+    }
+
+    /// When an auto-lock that starts now ends (milliseconds since UNIX epoch)
+    fn pin_lock_end(&self) -> u64 {
+        self.callbacks
+            .get_timestamp_ms()
+            .saturating_add(u64::from(self.config.auto_lock_timeout) * 1000)
     }
 
     /// Save PIN state to persistent storage (if configured)
@@ -622,6 +655,18 @@ impl<C: AuthenticatorCallbacks, K: CredentialKeyProvider> Authenticator<C, K> {
             self.pin_state.increment_version();
             storage.save_pin_state(&self.pin_state)?;
         }
+        Ok(())
+    }
+
+    /// Persist a new PIN state, then make it the current one
+    ///
+    /// When saving fails, the current state stays as it was.
+    fn commit_pin_state(&mut self, mut state: PinState) -> Result<(), StatusCode> {
+        if let Some(storage) = &self.pin_storage {
+            state.increment_version();
+            storage.save_pin_state(&state)?;
+        }
+        self.pin_state = state;
         Ok(())
     }
 
@@ -747,18 +792,18 @@ impl<C: AuthenticatorCallbacks, K: CredentialKeyProvider> Authenticator<C, K> {
 
         // Hash the PIN (according to CTAP spec, store SHA-256 of raw PIN, not padded)
         let hash: [u8; 32] = Sha256::digest(pin_bytes).into();
-        self.pin_state.pin_hash = Some(SecPinHash::new(hash));
 
         // Reset retry counter and flags
-        self.pin_state.retries = self.config.max_pin_retries;
-        self.pin_state.force_pin_change = false;
-        self.pin_state.locked_until = None;
+        let mut state = self.pin_state.clone();
+        state.pin_hash = Some(SecPinHash::new(hash));
+        state.retries = self.config.max_pin_retries;
+        state.force_pin_change = false;
+        state.locked_until = None;
+        self.commit_pin_state(state)?;
+
         self.pin_consecutive_failures = 0;
         self.pin_tokens.clear_token();
         self.pin_protocol_keypairs.clear();
-
-        // Persist if storage is configured
-        self.save_pin_state()?;
 
         Ok(())
     }
@@ -791,75 +836,81 @@ impl<C: AuthenticatorCallbacks, K: CredentialKeyProvider> Authenticator<C, K> {
     ///
     /// Success or error status
     pub fn verify_pin(&mut self, pin: &str) -> Result<(), StatusCode> {
-        // Check if PIN is set
-        let pin_hash = self
-            .pin_state
-            .pin_hash
-            .as_ref()
-            .ok_or(StatusCode::PinNotSet)?;
+        // Hash the provided PIN (raw PIN, not padded, per CTAP spec)
+        let hash: [u8; 32] = Sha256::digest(pin.as_bytes()).into();
+        self.attempt_pin(|stored| stored.verify(&hash))
+    }
 
-        // Check for temporary lock (auto-lock feature)
-        let now = self.callbacks.get_timestamp_ms();
-        if self.pin_state.is_locked(now) {
-            return Err(StatusCode::PinBlocked);
-        }
+    /// Verify the PIN hash a platform sent (first 16 bytes of SHA-256(PIN), per CTAP spec)
+    ///
+    /// Same limits and errors as [`Self::verify_pin`].
+    pub(crate) fn verify_pin_hash_first_16(
+        &mut self,
+        decrypted_pin_hash: &[u8],
+    ) -> Result<(), StatusCode> {
+        self.attempt_pin(|stored| stored.verify_first_16(decrypted_pin_hash))
+    }
 
-        // If lock has expired (locked_until in the past), auto-unlock
-        if self.pin_state.locked_until.is_some() && !self.pin_state.is_locked(now) {
-            self.pin_state.locked_until = None;
-            self.pin_state.retries = self.config.max_pin_retries;
-        }
-
-        // Check if permanently blocked (no retries)
-        if self.is_pin_blocked() {
+    /// Refuse a PIN that must not be compared
+    ///
+    /// Returns `PinBlocked` when no retries are left or the auto-lock is active, and
+    /// `PinAuthBlocked` after three consecutive failures.
+    pub(crate) fn check_pin_not_blocked(&mut self) -> Result<(), StatusCode> {
+        self.release_expired_pin_lock();
+        if self.is_pin_locked() || self.is_pin_blocked() {
             return Err(StatusCode::PinBlocked);
         }
         if self.is_pin_auth_blocked() {
             return Err(StatusCode::PinAuthBlocked);
         }
+        Ok(())
+    }
 
-        // Hash the provided PIN (raw PIN, not padded, per CTAP spec)
-        let pin_bytes = pin.as_bytes();
-        let hash: [u8; 32] = Sha256::digest(pin_bytes).into();
-
-        // Compare using constant-time comparison via SecPinHash
-        if pin_hash.verify(&hash) {
-            // PIN correct - reset retry counter and clear any lock
+    /// End an auto-lock whose time has passed: PIN attempts are possible again
+    pub(crate) fn release_expired_pin_lock(&mut self) {
+        if self.pin_state.locked_until.is_some() && !self.is_pin_locked() {
+            self.pin_state.unlock();
             self.pin_state.retries = self.config.max_pin_retries;
-            self.pin_state.locked_until = None;
             self.pin_consecutive_failures = 0;
-            self.save_pin_state()?;
-            Ok(())
-        } else {
-            // PIN incorrect - decrement persistent and session counters
-            self.pin_state.retries = self.pin_state.retries.saturating_sub(1);
-            self.pin_consecutive_failures = self.pin_consecutive_failures.saturating_add(1);
-
-            // If retries exhausted, apply lock
-            if self.pin_state.retries == 0 {
-                if self.config.auto_lock_timeout > 0 {
-                    // Temporary lock
-                    let lock_until = now + (self.config.auto_lock_timeout as u64 * 1000);
-                    self.pin_state.lock(lock_until);
-                }
-                // If auto_lock_timeout is 0, permanent block (locked_until stays None)
-                self.save_pin_state()?;
-                Err(StatusCode::PinBlocked)
-            } else if self.is_pin_auth_blocked() {
-                self.save_pin_state()?;
-                Err(StatusCode::PinAuthBlocked)
-            } else {
-                self.save_pin_state()?;
-                Err(StatusCode::PinInvalid)
-            }
         }
     }
 
-    /// Verify encrypted PIN hash against stored PIN hash (first 16 bytes per CTAP spec)
-    pub(crate) fn verify_pin_hash_first_16(&self, decrypted_pin_hash: &[u8]) -> bool {
-        match &self.pin_state.pin_hash {
-            Some(pin_hash) => pin_hash.verify_first_16(decrypted_pin_hash),
-            None => false,
+    /// Spend one PIN retry on comparing the stored PIN hash with `matches`
+    ///
+    /// Every PIN check goes through here, in the order of CTAP 2.1, 6.5.5.6 and 6.5.5.7: the retry
+    /// is spent and persisted, then the PIN is compared. When the retry cannot be saved, nothing
+    /// is compared and nothing is spent.
+    fn attempt_pin(&mut self, matches: impl FnOnce(&SecPinHash) -> bool) -> Result<(), StatusCode> {
+        if !self.is_pin_set() {
+            return Err(StatusCode::PinNotSet);
+        }
+        self.check_pin_not_blocked()?;
+
+        let mut spent = self.pin_state.clone();
+        spent.retries = spent.retries.saturating_sub(1);
+        if spent.retries == 0 && self.config.auto_lock_timeout > 0 {
+            // Temporary lock. With auto_lock_timeout 0 the block is permanent.
+            spent.lock(self.pin_lock_end());
+        }
+        self.commit_pin_state(spent)?;
+        self.pin_consecutive_failures = self.pin_consecutive_failures.saturating_add(1);
+
+        if self.pin_state.pin_hash.as_ref().is_some_and(matches) {
+            self.pin_state.retries = self.config.max_pin_retries;
+            self.pin_state.unlock();
+            self.pin_consecutive_failures = 0;
+            return self.save_pin_state();
+        }
+
+        // A new key agreement is needed for the next attempt
+        self.clear_pin_protocol_keypairs();
+
+        if self.is_pin_blocked() {
+            Err(StatusCode::PinBlocked)
+        } else if self.is_pin_auth_blocked() {
+            Err(StatusCode::PinAuthBlocked)
+        } else {
+            Err(StatusCode::PinInvalid)
         }
     }
 
@@ -868,27 +919,6 @@ impl<C: AuthenticatorCallbacks, K: CredentialKeyProvider> Authenticator<C, K> {
         self.pin_state.pin_hash = Some(SecPinHash::new(hash));
         self.pin_state.retries = self.config.max_pin_retries;
         self.pin_state.locked_until = None;
-    }
-
-    /// Decrement PIN retry counter (for failed PIN attempts)
-    ///
-    /// Updates in-memory state immediately, then attempts to persist.
-    /// Persistence errors are propagated to allow callers to handle storage failures.
-    pub(crate) fn decrement_pin_retries(&mut self) -> Result<(), StatusCode> {
-        self.pin_state.retries = self.pin_state.retries.saturating_sub(1);
-        self.pin_consecutive_failures = self.pin_consecutive_failures.saturating_add(1);
-        self.save_pin_state()
-    }
-
-    /// Reset PIN retry counter (for successful PIN verification)
-    ///
-    /// Updates in-memory state immediately, then attempts to persist.
-    /// Persistence errors are propagated to allow callers to handle storage failures.
-    pub(crate) fn reset_pin_retries(&mut self) -> Result<(), StatusCode> {
-        self.pin_state.retries = self.config.max_pin_retries;
-        self.pin_state.locked_until = None;
-        self.pin_consecutive_failures = 0;
-        self.save_pin_state()
     }
 
     /// Get PIN token with permissions
@@ -1300,16 +1330,17 @@ impl<C: AuthenticatorCallbacks, K: CredentialKeyProvider> Authenticator<C, K> {
             .ok_or(StatusCode::Other)?;
 
         // Reset PIN state while preserving a strictly newer wrapping generation.
-        self.pin_state = PinState::new();
-        self.pin_state.credential_wrapping_generation = next_wrapping_generation;
+        // Persist the new generation before deleting callback-managed
+        // credentials. A reported success must survive process restart, and a
+        // failed save must not leave the credentials without their PIN.
+        let mut state = PinState::new();
+        state.credential_wrapping_generation = next_wrapping_generation;
+        self.commit_pin_state(state)?;
+
         self.pin_tokens.clear_token();
         self.pin_protocol_keypairs.clear();
         self.assertion_state = None;
         self.pin_consecutive_failures = 0;
-
-        // Persist the new generation before deleting callback-managed
-        // credentials. A reported success must survive process restart.
-        self.save_pin_state()?;
 
         // Delete all credentials via callbacks
         self.delete_all_credentials()?;

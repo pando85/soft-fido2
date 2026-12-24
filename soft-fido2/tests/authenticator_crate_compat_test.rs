@@ -2389,6 +2389,38 @@ fn test_pin_storage_persistence() {
     // ========================================
     eprintln!("[Test] ═══ TESTING SUCCESSFUL PIN VERIFICATION ═══\n");
 
+    // The wrong PIN ended the key agreement: get the authenticator's new key
+    let mut ctap_request = vec![0x06];
+    ctap_request.extend_from_slice(&build_get_key_agreement_request(2));
+    let mut response = Vec::new();
+    auth.handle(&ctap_request, &mut response)
+        .expect("getKeyAgreement failed");
+    let auth_cose_key = extract_cose_key(&response).expect("Failed to extract COSE key");
+    let Value::Map(entries) = soft_fido2_ctap::cbor::decode(&auth_cose_key)
+        .expect("Failed to parse authenticator COSE key")
+    else {
+        panic!("Invalid COSE key format");
+    };
+    let coordinate = |label: i64| {
+        entries
+            .iter()
+            .find_map(|(key, value)| match value {
+                Value::Bytes(bytes) if *key == Value::Integer(label.into()) => Some(bytes.clone()),
+                _ => None,
+            })
+            .expect("Missing coordinate")
+    };
+    let auth_pubkey_bytes = [vec![0x04], coordinate(-2), coordinate(-3)].concat();
+    let auth_public = PublicKey::from_sec1_bytes(&auth_pubkey_bytes)
+        .expect("Failed to parse authenticator public key");
+    let shared_secret = platform_secret.diffie_hellman(&auth_public);
+    let shared_secret_bytes: &[u8; 32] = shared_secret
+        .raw_secret_bytes()
+        .as_slice()
+        .try_into()
+        .expect("Shared secret should be 32 bytes");
+    let enc_key = v2::derive_encryption_key(shared_secret_bytes);
+
     // Send correct PIN hash
     let correct_pin_hash = Sha256::digest(pin.as_bytes());
     let correct_pin_hash_enc =

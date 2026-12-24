@@ -162,8 +162,11 @@ fn handle_get_pin_retries<
     C: AuthenticatorCallbacks,
     K: crate::key_provider::CredentialKeyProvider,
 >(
-    auth: &Authenticator<C, K>,
+    auth: &mut Authenticator<C, K>,
 ) -> Result<Vec<u8>> {
+    // Platforms do not offer the PIN while no retries are left
+    auth.release_expired_pin_lock();
+
     MapBuilder::new()
         .insert(resp_keys::PIN_RETRIES, auth.pin_retries() as i32)?
         .insert(resp_keys::POWER_CYCLE_STATE, auth.is_pin_auth_blocked())?
@@ -305,6 +308,8 @@ fn handle_change_pin<C: AuthenticatorCallbacks, K: crate::key_provider::Credenti
     let new_pin_enc: Vec<u8> = parser.get_bytes(req_keys::NEW_PIN_ENC)?;
     let pin_uv_auth_param: Vec<u8> = parser.get_bytes(req_keys::PIN_UV_AUTH_PARAM)?;
 
+    auth.check_pin_not_blocked()?;
+
     // Get platform's key agreement key
     let key_agreement: crate::cbor::Value = parser.get(req_keys::KEY_AGREEMENT)?;
     let platform_public_key = parse_cose_key(&key_agreement)?;
@@ -368,23 +373,12 @@ fn handle_change_pin<C: AuthenticatorCallbacks, K: crate::key_provider::Credenti
         _ => return Err(StatusCode::InvalidParameter),
     });
 
-    // Verify old PIN hash matches (first 16 bytes per CTAP spec)
     if decrypted_pin_hash.len() < 16 {
         return Err(StatusCode::PinAuthInvalid);
     }
 
-    // Use constant-time comparison for PIN hash verification
-    if !auth.verify_pin_hash_first_16(&decrypted_pin_hash) {
-        // Decrement retry counter on failed verification
-        auth.decrement_pin_retries()?;
-        if auth.is_pin_blocked() {
-            return Err(StatusCode::PinBlocked);
-        }
-        if auth.is_pin_auth_blocked() {
-            return Err(StatusCode::PinAuthBlocked);
-        }
-        return Err(StatusCode::PinInvalid);
-    }
+    // Verify old PIN hash, spending a retry (first 16 bytes per CTAP spec)
+    auth.verify_pin_hash_first_16(&decrypted_pin_hash)?;
 
     // Decrypt new PIN
     let decrypted_new_pin: Zeroizing<Vec<u8>> = Zeroizing::new(match protocol {
@@ -417,11 +411,6 @@ fn handle_get_pin_token<
         return Err(StatusCode::PinNotSet);
     }
 
-    // Check if PIN is blocked
-    if auth.is_pin_blocked() {
-        return Err(StatusCode::PinBlocked);
-    }
-
     let protocol: u8 = parser.get(req_keys::PIN_UV_AUTH_PROTOCOL)?;
     let pin_hash_enc: Vec<u8> = parser.get_bytes(req_keys::PIN_HASH_ENC)?;
 
@@ -429,6 +418,8 @@ fn handle_get_pin_token<
     {
         return Err(StatusCode::InvalidParameter);
     }
+
+    auth.check_pin_not_blocked()?;
 
     // Get platform's key agreement key
     let key_agreement: crate::cbor::Value = parser.get(req_keys::KEY_AGREEMENT)?;
@@ -464,20 +455,8 @@ fn handle_get_pin_token<
         return Err(StatusCode::PinAuthInvalid);
     }
 
-    // Verify PIN hash (first 16 bytes per CTAP spec)
-    if !auth.verify_pin_hash_first_16(&decrypted_pin_hash) {
-        auth.decrement_pin_retries()?;
-        if auth.is_pin_blocked() {
-            return Err(StatusCode::PinBlocked);
-        }
-        if auth.is_pin_auth_blocked() {
-            return Err(StatusCode::PinAuthBlocked);
-        }
-        return Err(StatusCode::PinInvalid);
-    }
-
-    // PIN verified - reset retry counter
-    auth.reset_pin_retries()?;
+    // Verify PIN hash, spending a retry (first 16 bytes per CTAP spec)
+    auth.verify_pin_hash_first_16(&decrypted_pin_hash)?;
 
     // The superseded CTAP 2.0 getPinToken command grants only the
     // default makeCredential and getAssertion permissions.
@@ -522,6 +501,8 @@ fn handle_get_pin_uv_auth_token_using_pin_with_permissions<
         return Err(StatusCode::MissingParameter);
     }
 
+    auth.check_pin_not_blocked()?;
+
     // Get platform's key agreement key
     let key_agreement: crate::cbor::Value = parser.get(req_keys::KEY_AGREEMENT)?;
     let platform_public_key = parse_cose_key(&key_agreement)?;
@@ -562,20 +543,9 @@ fn handle_get_pin_uv_auth_token_using_pin_with_permissions<
         return Err(StatusCode::PinAuthInvalid);
     }
 
-    // Verify PIN hash (first 16 bytes per CTAP spec)
-    if !auth.verify_pin_hash_first_16(&decrypted_pin_hash) {
-        auth.decrement_pin_retries()?;
-        if auth.is_pin_blocked() {
-            return Err(StatusCode::PinBlocked);
-        }
-        if auth.is_pin_auth_blocked() {
-            return Err(StatusCode::PinAuthBlocked);
-        }
-        return Err(StatusCode::PinInvalid);
-    }
+    // Verify PIN hash, spending a retry (first 16 bytes per CTAP spec)
+    auth.verify_pin_hash_first_16(&decrypted_pin_hash)?;
 
-    // PIN verified - reset retry counter and get token
-    auth.reset_pin_retries()?;
     let token = auth.get_pin_token_after_verification(permissions, rp_id)?;
 
     // Encrypt the token
@@ -834,8 +804,8 @@ mod tests {
 
     #[test]
     fn test_get_pin_retries() {
-        let auth = create_test_authenticator();
-        let response = handle_get_pin_retries(&auth).unwrap();
+        let mut auth = create_test_authenticator();
+        let response = handle_get_pin_retries(&mut auth).unwrap();
 
         // Parse response to verify it contains PIN retries
         assert!(!response.is_empty());
@@ -1278,7 +1248,9 @@ mod tests {
     fn test_pin_blocked_after_retries() {
         use sha2::{Digest, Sha256};
 
-        let mut auth = create_test_authenticator();
+        // Three failures in a row need a restart, so three retries fit in one session
+        let config = AuthenticatorConfig::new().with_max_pin_retries(3);
+        let mut auth = Authenticator::new(config, MockCallbacks);
 
         // First set a PIN
         let (platform_keypair, shared_secret) = setup_key_agreement(&mut auth, 1);
@@ -1314,7 +1286,7 @@ mod tests {
         // Exhaust retries with wrong PIN
         let wrong_pin_hash: [u8; 32] = Sha256::digest("wrong".as_bytes()).into();
 
-        for i in 0..8 {
+        for i in 0..3 {
             let (platform_keypair2, shared_secret2) = setup_key_agreement(&mut auth, 1);
             let (enc_key2, _hmac_key2) =
                 soft_fido2_crypto::pin_protocol::v1::derive_keys(&shared_secret2);
@@ -1339,13 +1311,12 @@ mod tests {
 
             let result = handle(&mut auth, &get_pin_token_req);
 
-            if i < 7 {
-                // Should fail with PinInvalid
-                assert!(result.is_err());
+            let expected = if i < 2 {
+                StatusCode::PinInvalid
             } else {
-                // Last attempt should fail with PinBlocked
-                assert!(result.is_err());
-            }
+                StatusCode::PinBlocked
+            };
+            assert_eq!(result, Err(expected));
         }
 
         // Verify PIN is blocked
@@ -1374,7 +1345,7 @@ mod tests {
             .unwrap();
 
         let result = handle(&mut auth, &get_pin_token_req);
-        assert!(result.is_err());
+        assert_eq!(result, Err(StatusCode::PinBlocked));
     }
 
     #[test]
@@ -1417,7 +1388,7 @@ mod tests {
         // Make some failed attempts
         let wrong_pin_hash: [u8; 32] = Sha256::digest("wrong".as_bytes()).into();
 
-        for _ in 0..3 {
+        for _ in 0..2 {
             let (platform_keypair2, shared_secret2) = setup_key_agreement(&mut auth, 1);
             let (enc_key2, _) = soft_fido2_crypto::pin_protocol::v1::derive_keys(&shared_secret2);
 
@@ -1442,7 +1413,7 @@ mod tests {
             let _ = handle(&mut auth, &get_pin_token_req);
         }
 
-        assert_eq!(auth.pin_retries(), 5);
+        assert_eq!(auth.pin_retries(), 6);
 
         // Now succeed with correct PIN
         let (platform_keypair3, shared_secret3) = setup_key_agreement(&mut auth, 1);
