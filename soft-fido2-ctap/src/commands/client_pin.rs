@@ -132,6 +132,41 @@ fn validate_requested_permissions<
     Ok(permissions)
 }
 
+/// What each permission lets the holder of a token do, the most powerful first.
+const PERMISSION_NAMES: [(Permission, &str); 7] = [
+    (
+        Permission::AuthenticatorConfiguration,
+        "change security key settings",
+    ),
+    (Permission::BioEnrollment, "manage fingerprints"),
+    (Permission::CredentialManagement, "manage passkeys"),
+    (
+        Permission::PersistentCredentialManagementReadOnly,
+        "list passkeys",
+    ),
+    (Permission::LargeBlobWrite, "write large blobs"),
+    (Permission::MakeCredential, "register a passkey"),
+    (Permission::GetAssertion, "sign in"),
+];
+
+/// The text for the user who verifies a token request: everything the token will allow.
+fn describe_permissions(permissions: u8) -> String {
+    let mut text = String::new();
+    for (permission, name) in PERMISSION_NAMES {
+        if permission.is_set_in(permissions) {
+            if !text.is_empty() {
+                text.push_str(", ");
+            }
+            text.push_str(name);
+        }
+    }
+    match text.get(..1) {
+        Some(first) => first.to_ascii_uppercase() + &text[1..],
+        // Only undefined bits were requested: the token allows nothing.
+        None => String::from("Verify only"),
+    }
+}
+
 /// Handle authenticatorClientPIN command
 ///
 /// Implements the CTAP PIN protocol for secure PIN management.
@@ -651,7 +686,7 @@ fn handle_get_pin_uv_auth_token_using_uv_with_permissions<
 
     // Perform built-in user verification
     let uv_result = auth.callbacks().request_uv(
-        "Credential Management",
+        &describe_permissions(permissions),
         None,
         rp_id.as_deref().unwrap_or("*"),
     )?;
@@ -766,12 +801,92 @@ mod tests {
 
     use crate::{
         authenticator::{Authenticator, AuthenticatorConfig, AuthenticatorOptions},
-        test_utils::MockCallbacks,
+        test_utils::{LAST_UV_INFO, MockCallbacks},
     };
 
     fn create_test_authenticator() -> Authenticator<MockCallbacks> {
         let config = AuthenticatorConfig::new();
         Authenticator::new(config, MockCallbacks)
+    }
+
+    #[test]
+    fn every_permission_of_a_token_request_is_named_most_powerful_first() {
+        let text =
+            |all: &[Permission]| describe_permissions(all.iter().fold(0, |m, p| m | *p as u8));
+        use Permission::{CredentialManagement, GetAssertion, LargeBlobWrite, MakeCredential};
+        assert_eq!(text(&[GetAssertion]), "Sign in");
+        assert_eq!(text(&[MakeCredential]), "Register a passkey");
+        assert_eq!(text(&[CredentialManagement]), "Manage passkeys");
+        assert_eq!(
+            text(&[MakeCredential, GetAssertion]),
+            "Register a passkey, sign in"
+        );
+        assert_eq!(
+            text(&[GetAssertion, LargeBlobWrite]),
+            "Write large blobs, sign in"
+        );
+        assert_eq!(
+            text(&[GetAssertion, CredentialManagement]),
+            "Manage passkeys, sign in"
+        );
+        assert_eq!(text(&[]), "Verify only");
+
+        // No combination hides one of its permissions or names one it does not have.
+        let named = PERMISSION_NAMES
+            .iter()
+            .fold(0, |mask, (p, _)| mask | *p as u8);
+        assert_eq!(named, DEFINED_PERMISSION_MASK);
+        for permissions in 0..=DEFINED_PERMISSION_MASK {
+            let text = describe_permissions(permissions).to_lowercase();
+            for (permission, name) in PERMISSION_NAMES {
+                assert_eq!(
+                    text.split(", ").any(|part| part == name),
+                    permission.is_set_in(permissions),
+                    "{permissions:#04x}: {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_uv_token_request_asks_with_the_permissions_the_token_gets() {
+        let config = AuthenticatorConfig::new().with_options(AuthenticatorOptions {
+            uv: Some(true),
+            pin_uv_auth_token: true,
+            cred_mgmt: true,
+            ..AuthenticatorOptions::new()
+        });
+        let mut auth = Authenticator::new(config, MockCallbacks);
+        // The undefined bit 0x80 is dropped, so it is not named either.
+        for (permissions, expected) in [
+            (0x02u8, "Sign in"),
+            (0x03, "Register a passkey, sign in"),
+            (0x86, "Manage passkeys, sign in"),
+        ] {
+            let request = MapBuilder::new()
+                .insert(req_keys::SUBCOMMAND, 0x02u8)
+                .and_then(|b| b.insert(req_keys::PIN_UV_AUTH_PROTOCOL, 2u8))
+                .and_then(|b| b.build())
+                .unwrap();
+            handle(&mut auth, &request).unwrap();
+            let platform = soft_fido2_crypto::ecdh::KeyPair::generate().unwrap();
+            let (x, y) = platform.public_key_cose();
+            let key = MapBuilder::new()
+                .insert_bytes(-2, &x)
+                .and_then(|b| b.insert_bytes(-3, &y))
+                .and_then(|b| b.build_value())
+                .unwrap();
+            let request = MapBuilder::new()
+                .insert(req_keys::SUBCOMMAND, 0x06u8)
+                .and_then(|b| b.insert(req_keys::PIN_UV_AUTH_PROTOCOL, 2u8))
+                .and_then(|b| b.insert(req_keys::KEY_AGREEMENT, key))
+                .and_then(|b| b.insert(req_keys::PERMISSIONS, permissions))
+                .and_then(|b| b.insert(req_keys::RP_ID, "example.com"))
+                .and_then(|b| b.build())
+                .unwrap();
+            handle(&mut auth, &request).unwrap();
+            assert_eq!(LAST_UV_INFO.with(|info| info.borrow().clone()), expected);
+        }
     }
 
     #[test]
