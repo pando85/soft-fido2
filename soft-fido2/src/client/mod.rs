@@ -50,7 +50,7 @@ impl Client {
             .insert_bytes(1, request.client_data_hash().as_slice())
             .map_err(|_| Error::Other)?;
 
-        let mut rp_fields: SmallVec<[(&str, &str); 2]> = SmallVec::new();
+        let mut rp_fields: SmallVec<(&str, &str), 2> = SmallVec::new();
         rp_fields.push(("id", request.rp().id.as_str()));
         if let Some(name) = &request.rp().name {
             rp_fields.push(("name", name.as_str()));
@@ -142,7 +142,7 @@ impl Client {
                 credential_type: &'a str,
             }
 
-            let allow_list: SmallVec<[Credential; 4]> = request
+            let allow_list: SmallVec<Credential, 4> = request
                 .allow_list()
                 .iter()
                 .map(|cred| Credential {
@@ -205,7 +205,7 @@ impl Client {
             .insert_bytes(1, request.client_data_hash().as_slice())
             .map_err(|_| Error::Other)?;
 
-        let mut rp_fields: SmallVec<[(&str, &str); 2]> = SmallVec::new();
+        let mut rp_fields: SmallVec<(&str, &str), 2> = SmallVec::new();
         rp_fields.push(("id", request.rp().id.as_str()));
         if let Some(name) = &request.rp().name {
             rp_fields.push(("name", name.as_str()));
@@ -298,7 +298,7 @@ impl Client {
                 credential_type: &'a str,
             }
 
-            let allow_list: SmallVec<[Credential; 4]> = request
+            let allow_list: SmallVec<Credential, 4> = request
                 .allow_list()
                 .iter()
                 .map(|cred| Credential {
