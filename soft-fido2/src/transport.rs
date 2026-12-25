@@ -205,7 +205,7 @@ impl Transport {
 
         // Read INIT response (use SmallVec for stack allocation)
         // INIT responses are small (17 bytes), so we can stack-allocate
-        let mut response_packets: SmallVec<[Packet; 4]> = SmallVec::new();
+        let mut response_packets: SmallVec<Packet, 4> = SmallVec::new();
 
         loop {
             let mut buffer = [0u8; 64];
@@ -318,9 +318,9 @@ impl Transport {
         // CTAP authenticator commands are sent via CTAP HID Cbor (0x10) command
         // Payload format: [ctap_cmd, ...cbor_data]
         // Use SmallVec: most CTAP requests are <256 bytes (getInfo, PIN ops, etc.)
-        let mut payload: SmallVec<[u8; 256]> = SmallVec::new();
+        let mut payload: SmallVec<u8, 256> = SmallVec::new();
         payload.push(cmd);
-        payload.extend_from_slice(data);
+        payload.extend(data);
 
         let cmd_enum = Cmd::Cbor;
 
@@ -425,7 +425,7 @@ fn read_response(
     mut read: impl FnMut(&mut [u8; 64]) -> Result<usize>,
 ) -> Result<Message> {
     // Most CTAP responses are ≤200 bytes (~4 packets), so we can stack-allocate
-    let mut response_packets: SmallVec<[Packet; 4]> = SmallVec::new();
+    let mut response_packets: SmallVec<Packet, 4> = SmallVec::new();
 
     loop {
         let mut buffer = [0u8; 64];

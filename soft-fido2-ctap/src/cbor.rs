@@ -363,7 +363,7 @@ impl MapBuilder {
     /// ```
     pub fn insert_text_map(mut self, key: i32, fields: &[(&str, &str)]) -> Result<Self> {
         // Use SmallVec to avoid heap allocation for typical map sizes (< 128 bytes)
-        let mut inner_buffer = SmallVec::<[u8; 128]>::new();
+        let mut inner_buffer = SmallVec::<u8, 128>::new();
 
         // Write map header
         let len = fields.len();
@@ -388,7 +388,7 @@ impl MapBuilder {
             } else {
                 return Err(StatusCode::InvalidCbor);
             }
-            inner_buffer.extend_from_slice(k_bytes);
+            inner_buffer.extend(k_bytes);
 
             // Write value (text string)
             let v_bytes = v.as_bytes();
@@ -400,7 +400,7 @@ impl MapBuilder {
             } else {
                 return Err(StatusCode::InvalidCbor);
             }
-            inner_buffer.extend_from_slice(v_bytes);
+            inner_buffer.extend(v_bytes);
         }
 
         self.entries.push((key, inner_buffer.to_vec()));
