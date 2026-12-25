@@ -135,11 +135,14 @@ fn validate_requested_permissions<
 /// What each permission lets the holder of a token do, the most powerful first.
 const PERMISSION_NAMES: [(Permission, &str); 7] = [
     (
+        Permission::CredentialManagement,
+        "manage and delete passkeys",
+    ),
+    (
         Permission::AuthenticatorConfiguration,
         "change security key settings",
     ),
     (Permission::BioEnrollment, "manage fingerprints"),
-    (Permission::CredentialManagement, "manage passkeys"),
     (
         Permission::PersistentCredentialManagementReadOnly,
         "list passkeys",
@@ -816,7 +819,7 @@ mod tests {
         use Permission::{CredentialManagement, GetAssertion, LargeBlobWrite, MakeCredential};
         assert_eq!(text(&[GetAssertion]), "Sign in");
         assert_eq!(text(&[MakeCredential]), "Register a passkey");
-        assert_eq!(text(&[CredentialManagement]), "Manage passkeys");
+        assert_eq!(text(&[CredentialManagement]), "Manage and delete passkeys");
         assert_eq!(
             text(&[MakeCredential, GetAssertion]),
             "Register a passkey, sign in"
@@ -827,9 +830,14 @@ mod tests {
         );
         assert_eq!(
             text(&[GetAssertion, CredentialManagement]),
-            "Manage passkeys, sign in"
+            "Manage and delete passkeys, sign in"
         );
         assert_eq!(text(&[]), "Verify only");
+        assert_eq!(
+            describe_permissions(DEFINED_PERMISSION_MASK),
+            "Manage and delete passkeys, change security key settings, manage fingerprints, list passkeys, \
+             write large blobs, register a passkey, sign in"
+        );
 
         // No combination hides one of its permissions or names one it does not have.
         let named = PERMISSION_NAMES
@@ -857,11 +865,10 @@ mod tests {
             ..AuthenticatorOptions::new()
         });
         let mut auth = Authenticator::new(config, MockCallbacks);
-        // The undefined bit 0x80 is dropped, so it is not named either.
-        for (permissions, expected) in [
-            (0x02u8, "Sign in"),
-            (0x03, "Register a passkey, sign in"),
-            (0x86, "Manage passkeys, sign in"),
+        for (permissions, allowed, expected) in [
+            (0x02u8, 0x02u8, "Sign in"),
+            (0x03, 0x03, "Register a passkey, sign in"),
+            (0x86, 0x06, "Manage and delete passkeys, sign in"),
         ] {
             let request = MapBuilder::new()
                 .insert(req_keys::SUBCOMMAND, 0x02u8)
@@ -886,6 +893,7 @@ mod tests {
                 .unwrap();
             handle(&mut auth, &request).unwrap();
             assert_eq!(LAST_UV_INFO.with(|info| info.borrow().clone()), expected);
+            assert_eq!(auth.pin_token_permissions(), Some(allowed));
         }
     }
 
