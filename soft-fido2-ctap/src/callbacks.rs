@@ -93,7 +93,8 @@ pub trait UserInteractionCallbacks {
     ///
     /// # Arguments
     ///
-    /// * `info` - Context information
+    /// * `info` - What the user confirms. For a PIN/UV auth token request it names every
+    ///   permission the token gets, the most powerful first, such as "Register a passkey, sign in"
     /// * `user_name` - User name if available
     /// * `rp_id` - Relying party identifier
     ///

@@ -12,6 +12,11 @@ use crate::types::{Credential, PinState};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+std::thread_local! {
+    /// The `info` of the last `request_uv` of [`MockCallbacks`] on this thread.
+    pub static LAST_UV_INFO: core::cell::RefCell<String> = const { core::cell::RefCell::new(String::new()) };
+}
+
 /// Mock callback implementation for testing
 ///
 /// This struct provides no-op implementations of all callback traits,
@@ -37,10 +42,11 @@ impl UserInteractionCallbacks for MockCallbacks {
 
     fn request_uv(
         &self,
-        _info: &str,
+        info: &str,
         _user_name: Option<&str>,
         _rp_id: &str,
     ) -> Result<UvResult, StatusCode> {
+        LAST_UV_INFO.with(|last| *last.borrow_mut() = String::from(info));
         Ok(UvResult::Accepted)
     }
 

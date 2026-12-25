@@ -1856,6 +1856,13 @@ impl<C: AuthenticatorCallbacks, K: CredentialKeyProvider> Authenticator<C, K> {
         let _ = self.save_pin_state();
     }
 
+    /// The permissions of the current PIN/UV auth token.
+    #[cfg(test)]
+    pub(crate) fn pin_token_permissions(&self) -> Option<u8> {
+        let now = self.callbacks.get_timestamp_ms();
+        self.pin_tokens.get_token(now).map(PinToken::permissions)
+    }
+
     /// Check if there is a valid PIN token
     ///
     /// Returns true if a PIN token exists and is within its validity window.
